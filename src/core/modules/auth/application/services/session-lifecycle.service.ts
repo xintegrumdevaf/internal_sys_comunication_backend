@@ -90,9 +90,14 @@ export class SessionLifecycleService {
     this.activeTokensByAgent.set(input.agentId, tokenSet);
     this.lastTouchCache.set(tokenHash, Date.now());
 
-    // Al iniciar sesión real, el agente pasa a presencia "available" (sin encender autoAssign si lo tenía apagado)
+    // Al iniciar una sesión nueva (login explícito), el agente entra en presencia "available"
+    // pero siempre con autoAssignEnabled en false para evitar asignaciones sorpresa al loguearse.
+    // (Las recargas F5 no ejecutan openSession, por lo que conservan su elección en turno.)
     try {
-      await this.deps.agentRepo.update(input.agentId, { availabilityStatus: "available" });
+      await this.deps.agentRepo.update(input.agentId, {
+        availabilityStatus: "available",
+        autoAssignEnabled: false,
+      });
     } catch {
       // No bloquea el login si falla el update de presencia
     }

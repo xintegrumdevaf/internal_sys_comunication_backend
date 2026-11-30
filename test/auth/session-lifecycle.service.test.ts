@@ -55,7 +55,7 @@ function makeSessionRecord(overrides: Partial<AgentSessionRecord> = {}): AgentSe
 }
 
 describe("SessionLifecycleService", () => {
-  it("openSession persiste la sesión y marca presencia available sin encender autoAssignEnabled", async () => {
+  it("openSession persiste la sesión, marca presencia available y garantiza autoAssignEnabled en false", async () => {
     const sessionRepo = {
       create: vi.fn().mockResolvedValue(makeSessionRecord()),
       findByTokenHash: vi.fn(),
@@ -75,8 +75,10 @@ describe("SessionLifecycleService", () => {
       destroy: vi.fn().mockResolvedValue(undefined),
     };
     const agentRepo = {
-      findById: vi.fn().mockResolvedValue(makeAgent()),
-      update: vi.fn().mockResolvedValue(makeAgent({ availabilityStatus: "available" })),
+      findById: vi.fn().mockResolvedValue(makeAgent({ autoAssignEnabled: true })),
+      update: vi.fn().mockResolvedValue(
+        makeAgent({ availabilityStatus: "available", autoAssignEnabled: false }),
+      ),
     } as unknown as ConstructorParameters<typeof SessionLifecycleService>[0]["agentRepo"];
 
     const service = new SessionLifecycleService({
@@ -101,6 +103,7 @@ describe("SessionLifecycleService", () => {
     });
     expect(agentRepo.update).toHaveBeenCalledWith("agent-1", {
       availabilityStatus: "available",
+      autoAssignEnabled: false,
     });
   });
 
