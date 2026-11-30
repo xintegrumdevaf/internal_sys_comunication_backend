@@ -660,6 +660,7 @@ export function createContainer(): Container {
     messageRepo,
     broadcaster,
     conversationRepo,
+    drainQueue: drainDepartmentQueue,
   });
   const disableAutomation = new DisableAutomationUseCase({
     caseRepo,
@@ -674,6 +675,7 @@ export function createContainer(): Container {
     departmentRepo,
     conversationRepo,
     auditRepo,
+    drainQueue: drainDepartmentQueue,
     logger: escalationLogger,
   });
   const getCaseSummary = new GetCaseSummaryUseCase({
@@ -737,6 +739,7 @@ export function createContainer(): Container {
     conversationRepo,
     logger: casesLogger,
     enqueueQualityReview,
+    drainQueue: drainDepartmentQueue,
   });
   const completeCase = new CompleteCaseUseCase({
     caseRepo,
@@ -791,6 +794,7 @@ export function createContainer(): Container {
     broadcaster,
     settingsService: systemSettingsService,
     queueOverflowService: escalatedQueueOverflow,
+    drainQueue: drainDepartmentQueue,
     logger: casesLogger,
   });
   aiWaitingRescue.start();
@@ -802,6 +806,7 @@ export function createContainer(): Container {
     logger: casesLogger,
     autoAssign: autoAssignAgent,
     escalationRepo,
+    drainQueue: drainDepartmentQueue,
     broadcaster,
     messageRepo,
     agentRepo,

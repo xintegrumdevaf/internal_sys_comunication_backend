@@ -141,9 +141,13 @@ export class EscalationRepositoryPg implements EscalationRepositoryPort {
     const { rows } = await this.pool.query<EscalationRow>(
       `SELECT e.* FROM escalation e
        JOIN "case" c ON c.id = e.case_id
+       JOIN conversation conv ON conv.id = c.conversation_id
        WHERE e.status = 'PENDING'
          AND e.department_id = $1
          AND c.status = 'ESCALATED'
+         AND c.assigned_agent_id IS NULL
+         AND conv.status = 'open'
+         AND c.context->'schedulingMetadata'->>'scheduledAt' IS NULL
        ORDER BY
          CASE e.priority
            WHEN 'urgent' THEN 1
@@ -163,9 +167,13 @@ export class EscalationRepositoryPg implements EscalationRepositoryPort {
     const { rows } = await this.pool.query<EscalationRow>(
       `SELECT e.* FROM escalation e
        JOIN "case" c ON c.id = e.case_id
+       JOIN conversation conv ON conv.id = c.conversation_id
        WHERE e.status = 'PENDING'
          AND e.assigned_agent_id IS NULL
          AND c.status = 'ESCALATED'
+         AND c.assigned_agent_id IS NULL
+         AND conv.status = 'open'
+         AND c.context->'schedulingMetadata'->>'scheduledAt' IS NULL
          AND e.created_at <= $1
        ORDER BY
          CASE e.priority

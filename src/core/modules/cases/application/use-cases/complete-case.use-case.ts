@@ -183,11 +183,21 @@ export class CompleteCaseUseCase {
       });
     }
 
-    if (this.deps.drainQueue && aggregate.case.departmentId) {
-      void this.deps.drainQueue.drainQueueForDepartment(aggregate.case.departmentId).catch((err) => {
+    if (this.deps.drainQueue) {
+      const releasedAgentId = aggregate.case.assignedAgentId ?? input.agentUserId;
+      const drainPromise =
+        typeof this.deps.drainQueue.drainAfterSlotReleased === "function"
+          ? this.deps.drainQueue.drainAfterSlotReleased({
+              departmentId: aggregate.case.departmentId,
+              agentId: releasedAgentId,
+            })
+          : aggregate.case.departmentId
+            ? this.deps.drainQueue.drainQueueForDepartment(aggregate.case.departmentId)
+            : Promise.resolve(0);
+      void drainPromise.catch((err) => {
         this.deps.logger.warn(
-          { err, departmentId: aggregate.case.departmentId },
-          "error al drenar cola del departamento tras completar caso",
+          { err, departmentId: aggregate.case.departmentId, agentId: releasedAgentId },
+          "error al drenar cola tras completar caso",
         );
       });
     }

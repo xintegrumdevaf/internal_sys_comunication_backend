@@ -4,6 +4,7 @@ import { ACTIVATABLE_CASE_STATUSES, type Case, type CaseStatus } from "../../dom
 import type { CaseRepositoryPort } from "../ports/case.repository.port";
 import type { ConversationRepositoryPort } from "../../../conversations/application/ports/conversation.repository.port";
 import type { EnqueueQualityReviewService } from "../../../quality/application/services/enqueue-quality-review.service";
+import type { DrainDepartmentQueueService } from "../../../escalation/application/services/drain-department-queue.service";
 
 const CANCELLABLE_STATUSES: CaseStatus[] = ["NEW", "ACTIVE", "PAUSED", "WAITING_USER"];
 
@@ -12,6 +13,7 @@ export type CancelCaseDeps = {
   conversationRepo: ConversationRepositoryPort;
   logger: Logger;
   enqueueQualityReview?: EnqueueQualityReviewService;
+  drainQueue?: DrainDepartmentQueueService;
 };
 
 /** docs/spec/02_STATE_MACHINE.md §2 — cancelacion explicita, cualquier estado activo -> CANCELLED. */
@@ -57,6 +59,20 @@ export class CancelCaseUseCase {
       { caseId: aggregate.case.id, previousStatus: aggregate.case.status, reason: input.reason },
       "caso cancelado explicitamente",
     );
+
+    if (this.deps.drainQueue && (aggregate.case.departmentId || aggregate.case.assignedAgentId)) {
+      void this.deps.drainQueue
+        .drainAfterSlotReleased({
+          departmentId: aggregate.case.departmentId,
+          agentId: aggregate.case.assignedAgentId,
+        })
+        .catch((err) => {
+          this.deps.logger.warn(
+            { err, caseId: aggregate.case.id },
+            "error al drenar cola tras cancelar caso",
+          );
+        });
+    }
 
     return result.case;
   }

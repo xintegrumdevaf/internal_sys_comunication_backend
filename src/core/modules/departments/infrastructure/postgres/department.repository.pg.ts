@@ -205,7 +205,10 @@ export class DepartmentRepositoryPg implements DepartmentRepositoryPort {
       SELECT COALESCE(c.department_id, (SELECT e.department_id FROM escalation e WHERE e.case_id = c.id LIMIT 1)) AS department_id,
              COUNT(*)::int AS active_cases
       FROM "case" c
+      JOIN conversation conv ON conv.id = c.conversation_id
       WHERE c.status IN ('ESCALATED', 'HUMAN_ACTIVE', 'ACTIVE', 'WAITING_USER')
+        AND conv.status = 'open'
+        AND c.context->'schedulingMetadata'->>'scheduledAt' IS NULL
       GROUP BY 1;
     `;
     const { rows } = await this.pool.query<{ department_id: string | null; active_cases: number }>(query);

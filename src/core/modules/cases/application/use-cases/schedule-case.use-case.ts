@@ -94,21 +94,24 @@ export class ScheduleCaseUseCase {
 
     if (this.deps.drainQueue) {
       const deptId = aggregate.case.departmentId;
-      if (deptId) {
-        void this.deps.drainQueue.drainQueueForDepartment(deptId).catch((err) => {
-          this.deps.logger.warn(
-            { err, departmentId: deptId, caseId: aggregate.case.id },
-            "error al drenar cola del departamento tras agendar caso en espera",
-          );
-        });
-      } else if (input.agentUserId) {
-        void this.deps.drainQueue.drainQueueForAgent(input.agentUserId).catch((err) => {
-          this.deps.logger.warn(
-            { err, agentId: input.agentUserId, caseId: aggregate.case.id },
-            "error al drenar cola del asesor tras agendar caso en espera",
-          );
-        });
-      }
+      const releasedAgentId = aggregate.case.assignedAgentId ?? input.agentUserId;
+      const drainPromise =
+        typeof this.deps.drainQueue.drainAfterSlotReleased === "function"
+          ? this.deps.drainQueue.drainAfterSlotReleased({
+              departmentId: deptId,
+              agentId: releasedAgentId,
+            })
+          : deptId
+            ? this.deps.drainQueue.drainQueueForDepartment(deptId)
+            : releasedAgentId
+              ? this.deps.drainQueue.drainQueueForAgent(releasedAgentId)
+              : Promise.resolve(0);
+      void drainPromise.catch((err) => {
+        this.deps.logger.warn(
+          { err, departmentId: deptId, agentId: releasedAgentId, caseId: aggregate.case.id },
+          "error al drenar cola tras agendar caso en espera",
+        );
+      });
     }
 
     return result.case;

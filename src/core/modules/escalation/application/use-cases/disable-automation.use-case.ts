@@ -7,6 +7,7 @@ import type { DepartmentRepositoryPort } from "../../../departments/application/
 import type { AutomationState } from "../../../cases/domain/automation-state.entity";
 import type { CaseStatus } from "../../../cases/domain/case.entity";
 import type { ConversationRepositoryPort } from "../../../conversations/application/ports/conversation.repository.port";
+import type { DrainDepartmentQueueService } from "../services/drain-department-queue.service";
 import { assertCanWriteCase, resolveActingAgent } from "./agent-case-auth";
 
 export type AutomationToggleDeps = {
@@ -15,6 +16,7 @@ export type AutomationToggleDeps = {
   departmentRepo: DepartmentRepositoryPort;
   conversationRepo?: ConversationRepositoryPort;
   auditRepo: AuditRepositoryPort;
+  drainQueue?: DrainDepartmentQueueService;
   logger: Logger;
 };
 
@@ -134,6 +136,25 @@ export class ReactivateAutomationUseCase {
       { caseId: aggregate.case.id, currentState: stateBefore },
       "automatizacion reactivada sin reiniciar workflow",
     );
+
+    if (
+      this.deps.drainQueue &&
+      aggregate.case.status === "HUMAN_ACTIVE" &&
+      (aggregate.case.departmentId || aggregate.case.assignedAgentId)
+    ) {
+      void this.deps.drainQueue
+        .drainAfterSlotReleased({
+          departmentId: aggregate.case.departmentId,
+          agentId: aggregate.case.assignedAgentId ?? agent.id,
+        })
+        .catch((err) => {
+          this.deps.logger.warn(
+            { err, caseId: aggregate.case.id },
+            "error al drenar cola tras devolver caso al asistente IA",
+          );
+        });
+    }
+
     return {
       automation,
       contextPreserved: true,

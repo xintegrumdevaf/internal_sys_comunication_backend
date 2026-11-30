@@ -11,6 +11,7 @@ import type { RealtimeBroadcaster } from "../../../realtime/application/realtime
 import type { AgentRepositoryPort } from "../../../departments/application/ports/agent.repository.port";
 import type { MessageRepositoryPort } from "../../../conversations/application/ports/message.repository.port";
 import type { ConversationRepositoryPort } from "../../../conversations/application/ports/conversation.repository.port";
+import type { DrainDepartmentQueueService } from "../../../escalation/application/services/drain-department-queue.service";
 
 export type TransferCaseDeps = {
   caseRepo: CaseRepositoryPort;
@@ -19,6 +20,7 @@ export type TransferCaseDeps = {
   logger: Logger;
   autoAssign?: AutoAssignAgentService;
   escalationRepo?: EscalationRepositoryPort;
+  drainQueue?: DrainDepartmentQueueService;
   broadcaster?: RealtimeBroadcaster;
   messageRepo?: MessageRepositoryPort;
   agentRepo?: AgentRepositoryPort;
@@ -102,6 +104,26 @@ export class TransferCaseUseCase {
           assignedAgentId: assignedAgent ? assignedAgent.id : null,
           status: assignedAgent ? "ASSIGNED" : "PENDING",
           departmentId: targetDeptId,
+        });
+      } else if (!assignedAgent && !isTerminal) {
+        // Garantizar que un caso transferido a cola sin agente disponible entre en la cola FIFO
+        await this.deps.escalationRepo.create({
+          caseId: aggregate.case.id,
+          departmentId: targetDeptId ?? null,
+          assignedAgentId: null,
+          priority: "normal",
+          reason,
+          summary: {
+            problem: reason,
+            workflow: aggregate.case.workflowType,
+            department: dept?.name ?? null,
+            status: "ESCALATED",
+            reason,
+            completedSteps: [],
+            results: {},
+            pendingAction: "Atender caso transferido en cola",
+            timeline: [],
+          },
         });
       }
     }
@@ -273,6 +295,30 @@ export class TransferCaseUseCase {
       },
       "caso transferido",
     );
+
+    if (
+      this.deps.drainQueue &&
+      aggregate.case.status === "HUMAN_ACTIVE" &&
+      aggregate.case.assignedAgentId &&
+      aggregate.case.assignedAgentId !== (assignedAgent?.id ?? null)
+    ) {
+      void this.deps.drainQueue
+        .drainAfterSlotReleased({
+          departmentId: aggregate.case.departmentId,
+          agentId: aggregate.case.assignedAgentId,
+        })
+        .catch((err) => {
+          this.deps.logger.warn(
+            {
+              err,
+              caseId: aggregate.case.id,
+              previousDepartmentId: aggregate.case.departmentId,
+              previousAgentId: aggregate.case.assignedAgentId,
+            },
+            "error al drenar cola origen tras transferir caso",
+          );
+        });
+    }
 
     const fresh = await this.deps.caseRepo.findById(aggregate.case.id);
     return fresh ? fresh.case : result.case;

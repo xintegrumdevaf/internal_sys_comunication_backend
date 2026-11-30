@@ -25,6 +25,7 @@ export type AiWaitingRescueDeps = {
   broadcaster?: RealtimeBroadcaster;
   settingsService?: SystemSettingsService;
   queueOverflowService?: { overflowStaleQueues: (now?: Date) => Promise<number> };
+  drainQueue?: { drainAllActiveDepartments: () => Promise<number> };
   logger: Logger;
   checkIntervalMs?: number;
 };
@@ -120,6 +121,14 @@ export class AiWaitingRescueService {
           await this.deps.queueOverflowService.overflowStaleQueues(now);
         } catch (err) {
           this.deps.logger.warn({ err }, "error en desborde automático de colas sin asesores");
+        }
+      }
+
+      if (this.deps.drainQueue) {
+        try {
+          await this.deps.drainQueue.drainAllActiveDepartments();
+        } catch (err) {
+          this.deps.logger.warn({ err }, "error en barrido periódico de drenaje de colas");
         }
       }
 

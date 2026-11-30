@@ -14,6 +14,7 @@ import { resolveActingAgent } from "./agent-case-auth";
 import type { MessageRepositoryPort } from "../../../conversations/application/ports/message.repository.port";
 import type { ConversationRepositoryPort } from "../../../conversations/application/ports/conversation.repository.port";
 import type { RealtimeBroadcaster } from "../../../realtime/application/realtime-broadcaster";
+import type { DrainDepartmentQueueService } from "../services/drain-department-queue.service";
 
 export type AssignCaseDeps = {
   caseRepo: CaseRepositoryPort;
@@ -25,6 +26,7 @@ export type AssignCaseDeps = {
   messageRepo?: MessageRepositoryPort;
   broadcaster?: RealtimeBroadcaster;
   conversationRepo?: ConversationRepositoryPort;
+  drainQueue?: DrainDepartmentQueueService;
 };
 
 /**
@@ -156,7 +158,13 @@ export class AssignCaseUseCase {
       resourceType: "case",
       resourceId: aggregate.case.id,
       actorId: actor.id,
-      metadata: { assignedAgentId: target.id, departmentId },
+      departmentId,
+      metadata: {
+        assignedAgentId: target.id,
+        assignedAgentName: target.name,
+        previousAgentId: aggregate.case.assignedAgentId,
+        departmentId,
+      },
     });
 
     if (this.deps.messageRepo) {
@@ -183,5 +191,28 @@ export class AssignCaseUseCase {
       { caseId: aggregate.case.id, assignedAgentId: target.id, actorId: actor.id },
       "caso asignado",
     );
+
+    if (
+      this.deps.drainQueue &&
+      aggregate.case.status === "HUMAN_ACTIVE" &&
+      aggregate.case.assignedAgentId &&
+      aggregate.case.assignedAgentId !== target.id
+    ) {
+      void this.deps.drainQueue
+        .drainAfterSlotReleased({
+          departmentId: aggregate.case.departmentId,
+          agentId: aggregate.case.assignedAgentId,
+        })
+        .catch((err) => {
+          this.deps.logger.warn(
+            {
+              err,
+              caseId: aggregate.case.id,
+              previousAgentId: aggregate.case.assignedAgentId,
+            },
+            "error al drenar cola del agente anterior tras reasignación",
+          );
+        });
+    }
   }
 }

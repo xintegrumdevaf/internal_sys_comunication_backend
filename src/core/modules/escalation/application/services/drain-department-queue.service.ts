@@ -26,13 +26,40 @@ export type DrainDepartmentQueueDeps = {
  * departamento hacia asesores en turno que dispongan de cupo libre.
  */
 export class DrainDepartmentQueueService {
+  private readonly inFlightDepartments = new Set<string>();
+  private readonly rerunRequested = new Set<string>();
+
   constructor(private readonly deps: DrainDepartmentQueueDeps) {}
 
   /**
    * Drena los casos encolados de un departamento hasta agotar la capacidad
    * disponible de los asesores elegibles conectados en ese departamento.
+   * Serializado por departamento para evitar asignaciones duplicadas ante
+   * liberaciones simultáneas de cupo.
    */
   async drainQueueForDepartment(departmentId: string): Promise<number> {
+    if (this.inFlightDepartments.has(departmentId)) {
+      this.rerunRequested.add(departmentId);
+      return 0;
+    }
+
+    this.inFlightDepartments.add(departmentId);
+    let totalAssigned = 0;
+
+    try {
+      do {
+        this.rerunRequested.delete(departmentId);
+        totalAssigned += await this.runDrainPassForDepartment(departmentId);
+      } while (this.rerunRequested.has(departmentId));
+    } finally {
+      this.inFlightDepartments.delete(departmentId);
+      this.rerunRequested.delete(departmentId);
+    }
+
+    return totalAssigned;
+  }
+
+  private async runDrainPassForDepartment(departmentId: string): Promise<number> {
     const log = this.deps.logger.child({ departmentId, action: "drainQueueForDepartment" });
 
     const department = await this.deps.departmentRepo.findById(departmentId);
@@ -118,21 +145,34 @@ export class DrainDepartmentQueueService {
 
       const chosenAgent = candidates[0]!;
 
+      // Revalidar estado actual del caso y conversación antes de consumir el cupo del agente
+      const aggregate = await this.deps.caseRepo.findById(escalation.caseId);
+      if (
+        !aggregate ||
+        aggregate.case.status !== "ESCALATED" ||
+        aggregate.case.assignedAgentId !== null ||
+        aggregate.case.context?.schedulingMetadata?.scheduledAt
+      ) {
+        continue;
+      }
+
+      const conv = await this.deps.conversationRepo.findById(aggregate.case.conversationId);
+      if (conv && (conv.status === "resolved" || conv.status === "closed" || conv.status === "pending")) {
+        continue;
+      }
+
       // Asignar caso y pasar a HUMAN_ACTIVE
       await this.deps.caseRepo.setAssignedAgent(escalation.caseId, chosenAgent.id);
 
-      const aggregate = await this.deps.caseRepo.findById(escalation.caseId);
-      if (aggregate && aggregate.case.status === "ESCALATED") {
-        await this.deps.caseRepo.applyTransition({
-          caseId: escalation.caseId,
-          expectedCaseVersion: aggregate.case.version,
-          expectedWorkflowVersion: aggregate.workflowInstance.version,
-          status: "HUMAN_ACTIVE",
-          context: aggregate.case.context,
-          currentState: aggregate.workflowInstance.currentState,
-          expiresAt: aggregate.case.expiresAt,
-        });
-      }
+      await this.deps.caseRepo.applyTransition({
+        caseId: escalation.caseId,
+        expectedCaseVersion: aggregate.case.version,
+        expectedWorkflowVersion: aggregate.workflowInstance.version,
+        status: "HUMAN_ACTIVE",
+        context: aggregate.case.context,
+        currentState: aggregate.workflowInstance.currentState,
+        expiresAt: aggregate.case.expiresAt,
+      });
 
       await this.deps.escalationRepo.updateAssignment(escalation.id, {
         assignedAgentId: chosenAgent.id,
@@ -146,18 +186,12 @@ export class DrainDepartmentQueueService {
         reason: "AUTO_ASSIGNED",
       });
 
-      const conv = aggregate
-        ? await this.deps.conversationRepo.findById(aggregate.case.conversationId)
-        : null;
-
-      if (aggregate) {
-        await this.deps.conversationRepo.setActiveCaseId(aggregate.case.conversationId, escalation.caseId);
-        this.deps.broadcaster?.publish({
-          type: "AUTOMATION_DISABLED",
-          caseId: escalation.caseId,
-          conversationId: aggregate.case.conversationId,
-        });
-      }
+      await this.deps.conversationRepo.setActiveCaseId(aggregate.case.conversationId, escalation.caseId);
+      this.deps.broadcaster?.publish({
+        type: "AUTOMATION_DISABLED",
+        caseId: escalation.caseId,
+        conversationId: aggregate.case.conversationId,
+      });
 
       await this.deps.caseRepo.appendEvent(escalation.caseId, "HUMAN_ASSIGNED", {
         agentUserId: chosenAgent.id,
@@ -167,12 +201,18 @@ export class DrainDepartmentQueueService {
 
       await this.deps.auditRepo?.record({
         action: "CASE_AUTO_ASSIGNED",
+        category: "operational",
         resourceType: "case",
         resourceId: escalation.caseId,
+        actorType: "system",
         actorId: null,
+        departmentId,
         metadata: {
           assignedAgentId: chosenAgent.id,
+          assignedAgentName: chosenAgent.name,
           departmentId,
+          departmentName: department.name,
+          reason: "auto_assign",
           via: "queue_drain",
         },
       });
@@ -181,7 +221,7 @@ export class DrainDepartmentQueueService {
         type: "HUMAN_ASSIGNED",
         caseId: escalation.caseId,
         agentUserId: chosenAgent.id,
-        conversationId: aggregate?.case.conversationId,
+        conversationId: aggregate.case.conversationId,
         customerName: conv?.waProfileName ?? null,
         customerPhone: conv?.waPhone ?? null,
       });
@@ -225,6 +265,58 @@ export class DrainDepartmentQueueService {
     let totalDrained = 0;
     for (const deptId of deptIds) {
       totalDrained += await this.drainQueueForDepartment(deptId);
+    }
+    return totalDrained;
+  }
+
+  /**
+   * Drena el departamento del caso recién liberado y, además, cualquier otra cola activa
+   * donde participe el agente que liberó el cupo (evita que cupos libres queden ociosos
+   * en agentes multi-cola cuando otra de sus áreas sí tiene clientes esperando).
+   */
+  async drainAfterSlotReleased(input: {
+    departmentId?: string | null;
+    agentId?: string | null;
+  }): Promise<number> {
+    const deptIds = new Set<string>();
+    if (input.departmentId) {
+      deptIds.add(input.departmentId);
+    }
+
+    if (input.agentId) {
+      const agent = await this.deps.agentRepo.findById(input.agentId);
+      if (agent && agent.active && agent.autoAssignEnabled) {
+        if (agent.activeDepartmentIds && agent.activeDepartmentIds.length > 0) {
+          for (const d of agent.activeDepartmentIds) deptIds.add(d);
+        } else {
+          if (agent.primaryDepartmentId) deptIds.add(agent.primaryDepartmentId);
+          const allDepts = await this.deps.departmentRepo.list();
+          for (const dept of allDepts) {
+            if (dept.active && (await this.deps.agentRepo.belongsToDepartment(agent.id, dept.id))) {
+              deptIds.add(dept.id);
+            }
+          }
+        }
+      }
+    }
+
+    let totalDrained = 0;
+    for (const deptId of deptIds) {
+      totalDrained += await this.drainQueueForDepartment(deptId);
+    }
+    return totalDrained;
+  }
+
+  /**
+   * Barrido periódico de seguridad sobre todos los departamentos activos para asegurar
+   * que ningún caso encolado quede retenido habiendo asesores con cupo libre.
+   */
+  async drainAllActiveDepartments(): Promise<number> {
+    const departments = await this.deps.departmentRepo.list();
+    let totalDrained = 0;
+    for (const dept of departments) {
+      if (!dept.active) continue;
+      totalDrained += await this.drainQueueForDepartment(dept.id);
     }
     return totalDrained;
   }

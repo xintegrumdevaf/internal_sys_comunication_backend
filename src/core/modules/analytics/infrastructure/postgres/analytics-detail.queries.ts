@@ -77,7 +77,10 @@ export async function queryDepartmentsSummary(
         COUNT(*) FILTER (WHERE c.status = 'ESCALATED' AND c.assigned_agent_id IS NULL)::int AS unassigned_cases,
         COUNT(*) FILTER (WHERE c.status IN ('ESCALATED', 'HUMAN_ACTIVE') AND c.assigned_agent_id IS NOT NULL)::int AS active_human_cases
       FROM "case" c
+      JOIN conversation conv ON conv.id = c.conversation_id
       WHERE c.status IN ('NEW', 'ACTIVE', 'WAITING_USER', 'PAUSED', 'ESCALATED', 'HUMAN_ACTIVE')
+        AND conv.status = 'open'
+        AND c.context->'schedulingMetadata'->>'scheduledAt' IS NULL
       GROUP BY 1
     ),
     agent_agg AS (

@@ -279,4 +279,98 @@ describe("DrainDepartmentQueueService & Concurrency Cap (Paced FIFO Dispatch)", 
     const counts = await caseRepo.countActiveCasesByAgent([agent.id]);
     expect(counts[agent.id]).toBe(2);
   });
+
+  it("drainAfterSlotReleased drena otras colas activas del agente multi-cola cuando su área liberada no tiene pendientes", async () => {
+    const { departmentRepo, agentRepo, caseRepo, escalationRepo, connected, drainService } =
+      buildTestHarness();
+
+    const generalDept = departmentRepo.seed({ slug: "general", name: "General", maxConcurrentCases: 2 });
+    const supportDept = departmentRepo.seed({ slug: "support", name: "Soporte", maxConcurrentCases: 2 });
+
+    const agent = agentRepo.seed({
+      name: "Asesor Multi-Cola",
+      email: "multi@isp.local",
+      role: "agent",
+      primaryDepartmentId: supportDept.id,
+      activeDepartmentIds: [generalDept.id, supportDept.id],
+      autoAssignEnabled: true,
+    });
+    connected.add(agent.id);
+
+    // General no tiene cola, pero Soporte sí tiene 2 casos esperando
+    await seedEscalatedCase(caseRepo, escalationRepo, supportDept.id);
+    await seedEscalatedCase(caseRepo, escalationRepo, supportDept.id);
+
+    // El agente cierra/pone en espera un caso de General -> debe drenar Soporte automáticamente
+    const drained = await drainService.drainAfterSlotReleased({
+      departmentId: generalDept.id,
+      agentId: agent.id,
+    });
+    expect(drained).toBe(2);
+
+    const counts = await caseRepo.countActiveCasesByAgent([agent.id]);
+    expect(counts[agent.id]).toBe(2);
+  });
+
+  it("no asigna ni gasta cupo en casos cuya conversación ya está cerrada, resuelta o en espera", async () => {
+    const {
+      departmentRepo,
+      agentRepo,
+      caseRepo,
+      conversationRepo,
+      escalationRepo,
+      connected,
+      drainService,
+    } = buildTestHarness();
+
+    const dept = departmentRepo.seed({ slug: "support", name: "Soporte", maxConcurrentCases: 1 });
+    const agent = agentRepo.seed({
+      name: "Jessica",
+      email: "jessica@isp.local",
+      role: "agent",
+      primaryDepartmentId: dept.id,
+      autoAssignEnabled: true,
+    });
+    connected.add(agent.id);
+
+    // Primer caso en cola corresponde a una conversación ya cerrada
+    const closedConv = conversationRepo.createOpen({ status: "closed" });
+    const { case: staleCase } = await caseRepo.create({
+      conversationId: closedConv.id,
+      workflowType: "SUPPORT_INTERNET",
+      departmentId: dept.id,
+      context: { workflowType: "SUPPORT_INTERNET", data: {} },
+      initialState: "ESCALATED",
+      expiresAt: null,
+    });
+    await caseRepo.applyTransition({
+      caseId: staleCase.id,
+      expectedCaseVersion: staleCase.version,
+      expectedWorkflowVersion: 1,
+      status: "ESCALATED",
+      context: staleCase.context,
+      currentState: "ESCALATED",
+      expiresAt: null,
+    });
+    await escalationRepo.create({
+      caseId: staleCase.id,
+      departmentId: dept.id,
+      assignedAgentId: null,
+      priority: "urgent",
+      reason: "STALE_CLOSED",
+      summary: {
+        workflowType: "SUPPORT_INTERNET",
+        currentState: "ESCALATED",
+        reason: "STALE_CLOSED",
+        capturedData: {},
+        recentActions: [],
+      },
+      status: "PENDING",
+    });
+
+    const drained = await drainService.drainQueueForDepartment(dept.id);
+    expect(drained).toBe(0);
+    const counts = await caseRepo.countActiveCasesByAgent([agent.id]);
+    expect(counts[agent.id]).toBe(0);
+  });
 });
