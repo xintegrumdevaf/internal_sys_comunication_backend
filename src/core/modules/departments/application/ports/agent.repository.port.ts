@@ -1,4 +1,4 @@
-import type { Agent, AgentRole } from "../../domain/agent.entity";
+import type { Agent, AgentAvailabilityStatus, AgentRole } from "../../domain/agent.entity";
 
 export type CreateAgentInput = {
   name: string;
@@ -24,6 +24,7 @@ export type UpdateAgentPatch = Partial<{
   departmentIds: string[];
   activeDepartmentIds: string[];
   active: boolean;
+  availabilityStatus: AgentAvailabilityStatus;
   autoAssignEnabled: boolean;
   mustChangePassword: boolean;
   /** Hash argon2 ya calculado — nunca texto plano llega hasta aqui. */

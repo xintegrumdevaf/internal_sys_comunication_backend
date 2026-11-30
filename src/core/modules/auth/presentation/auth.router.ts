@@ -12,6 +12,8 @@ import type { UpdateAgentAvailabilityUseCase } from "../application/use-cases/up
 import type { AuditRepositoryPort } from "../../audit/application/ports/audit.repository.port";
 import type { AgentRepositoryPort } from "../../departments/application/ports/agent.repository.port";
 import type { SessionStorePort } from "../application/ports/session-store.port";
+import type { SessionLifecycleService } from "../application/services/session-lifecycle.service";
+import type { SessionLogoutReason } from "../domain/agent-session.entity";
 import { verifyErpSsoJwt } from "../application/erp-sso-jwt.verifier";
 
 export type AuthRouterDeps = {
@@ -23,6 +25,7 @@ export type AuthRouterDeps = {
   auditRepo?: AuditRepositoryPort;
   agentRepo?: AgentRepositoryPort;
   sessionStore?: SessionStorePort;
+  sessionLifecycle?: SessionLifecycleService;
 };
 
 const loginBodySchema = z.object({
@@ -37,12 +40,16 @@ const changePasswordBodySchema = z.object({
 
 const availabilityBodySchema = z
   .object({
+    availabilityStatus: z.enum(["available", "paused", "offline"]).optional(),
     autoAssignEnabled: z.boolean().optional(),
     activeDepartmentIds: z.array(z.string().uuid()).optional(),
   })
   .refine(
-    (data) => data.autoAssignEnabled !== undefined || data.activeDepartmentIds !== undefined,
-    { message: "Must provide autoAssignEnabled or activeDepartmentIds" },
+    (data) =>
+      data.availabilityStatus !== undefined ||
+      data.autoAssignEnabled !== undefined ||
+      data.activeDepartmentIds !== undefined,
+    { message: "Must provide availabilityStatus, autoAssignEnabled or activeDepartmentIds" },
   );
 
 /**
@@ -62,6 +69,18 @@ export function createAuthRouter(deps: AuthRouterDeps): Router {
       }
       const { agent, session } = await deps.login.execute(parsed.data);
 
+      const sessionRecord = deps.sessionLifecycle
+        ? await deps.sessionLifecycle
+            .openSession({
+              agentId: agent.id,
+              token: session.token,
+              ipAddress: req.ip,
+              userAgent: req.headers["user-agent"] as string,
+            })
+            .catch(() => null)
+        : null;
+      const policy = deps.sessionLifecycle ? await deps.sessionLifecycle.getPolicy() : null;
+
       if (deps.auditRepo) {
         void deps.auditRepo
           .record({
@@ -75,13 +94,30 @@ export function createAuthRouter(deps: AuthRouterDeps): Router {
             ipAddress: req.ip,
             userAgent: req.headers["user-agent"] as string,
             correlationId: (req as unknown as { correlationId?: string }).correlationId,
-            metadata: { email: agent.email },
+            metadata: {
+              email: agent.email,
+              sessionId: sessionRecord?.id ?? null,
+              loggedInAt: sessionRecord?.loggedInAt.toISOString() ?? new Date().toISOString(),
+            },
           })
           .catch(() => undefined);
       }
 
+      const freshAgent = deps.agentRepo ? ((await deps.agentRepo.findById(agent.id)) ?? agent) : agent;
       res.cookie(SESSION_COOKIE_NAME, session.token, sessionCookieOptions(env, deps.sessionTtlSeconds));
-      res.json({ data: toPublicAgentDto(agent), token: session.token });
+      res.json({
+        data: toPublicAgentDto(freshAgent),
+        token: session.token,
+        ...(sessionRecord
+          ? {
+              session: {
+                id: sessionRecord.id,
+                loggedInAt: sessionRecord.loggedInAt.toISOString(),
+                inactivityTimeoutMinutes: policy?.inactivityTimeoutMinutes ?? 120,
+              },
+            }
+          : {}),
+      });
     } catch (error) {
       if (deps.auditRepo && req.body?.email) {
         void deps.auditRepo
@@ -127,6 +163,16 @@ export function createAuthRouter(deps: AuthRouterDeps): Router {
       }
 
       const session = await deps.sessionStore.create(matched.id, deps.sessionTtlSeconds);
+      if (deps.sessionLifecycle) {
+        await deps.sessionLifecycle
+          .openSession({
+            agentId: matched.id,
+            token: session.token,
+            ipAddress: req.ip,
+            userAgent: req.headers["user-agent"] as string,
+          })
+          .catch(() => null);
+      }
       res.cookie(SESSION_COOKIE_NAME, session.token, sessionCookieOptions(env, deps.sessionTtlSeconds));
       res.json({ data: { ...toPublicAgentDto(matched), mustChangePassword: false }, token: session.token });
     } catch (error) {
@@ -136,20 +182,33 @@ export function createAuthRouter(deps: AuthRouterDeps): Router {
 
   router.post("/api/auth/logout", async (req, res, next) => {
     try {
-      if (req.agent) {
-        try {
-          await deps.updateAvailability.execute({
-            agentId: req.agent.id,
-            autoAssignEnabled: false,
-          });
-        } catch {
-          // No bloquea el logout si falla actualizar la disponibilidad
+      const rawReason = typeof req.body?.reason === "string" ? req.body.reason : "manual";
+      const reason: SessionLogoutReason =
+        rawReason === "inactivity_timeout" || rawReason === "tab_closed" ? rawReason : "manual";
+
+      let closedSession = null;
+      if (req.sessionToken && deps.sessionLifecycle) {
+        closedSession = await deps.sessionLifecycle
+          .closeSessionByToken(req.sessionToken, reason)
+          .catch(() => null);
+      } else {
+        if (req.agent) {
+          try {
+            await deps.updateAvailability.execute({
+              agentId: req.agent.id,
+              availabilityStatus: "offline",
+              autoAssignEnabled: false,
+            });
+          } catch {
+            // No bloquea el logout si falla actualizar la disponibilidad
+          }
+        }
+        if (req.sessionToken) {
+          await deps.logout.execute(req.sessionToken);
         }
       }
-      if (req.sessionToken) {
-        await deps.logout.execute(req.sessionToken);
-      }
-      if (deps.auditRepo && req.agent) {
+
+      if (deps.auditRepo && req.agent && reason === "manual") {
         void deps.auditRepo
           .record({
             action: "AGENT_LOGOUT",
@@ -162,11 +221,51 @@ export function createAuthRouter(deps: AuthRouterDeps): Router {
             ipAddress: req.ip,
             userAgent: req.headers["user-agent"] as string,
             correlationId: (req as unknown as { correlationId?: string }).correlationId,
+            metadata: {
+              email: req.agent.email,
+              logoutReason: reason,
+              sessionId: closedSession?.id ?? null,
+              loggedInAt: closedSession?.loggedInAt.toISOString() ?? null,
+              loggedOutAt: closedSession?.loggedOutAt?.toISOString() ?? new Date().toISOString(),
+              durationSeconds: closedSession?.durationSeconds ?? null,
+            },
           })
           .catch(() => undefined);
       }
       res.clearCookie(SESSION_COOKIE_NAME, { path: "/" });
       res.status(204).send();
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.post("/api/auth/heartbeat", async (req, res, next) => {
+    try {
+      const agent = requireAuth(req);
+      if (req.sessionToken && deps.sessionLifecycle) {
+        const { expired } = await deps.sessionLifecycle.recordRealActivity(req.sessionToken);
+        if (expired) {
+          res.clearCookie(SESSION_COOKIE_NAME, { path: "/" });
+          res.status(401).json({
+            error: {
+              type: "SESSION_EXPIRED",
+              message: "Tu sesión expiró por inactividad. Inicia sesión nuevamente.",
+            },
+          });
+          return;
+        }
+        const policy = await deps.sessionLifecycle.getPolicy();
+        res.json({
+          data: {
+            ok: true,
+            agentId: agent.id,
+            lastActivityAt: new Date().toISOString(),
+            inactivityTimeoutMinutes: policy.inactivityTimeoutMinutes,
+          },
+        });
+        return;
+      }
+      res.json({ data: { ok: true, agentId: agent.id, lastActivityAt: new Date().toISOString() } });
     } catch (error) {
       next(error);
     }
@@ -226,6 +325,7 @@ export function createAuthRouter(deps: AuthRouterDeps): Router {
       }
       const updated = await deps.updateAvailability.execute({
         agentId: agent.id,
+        availabilityStatus: parsed.data.availabilityStatus,
         autoAssignEnabled: parsed.data.autoAssignEnabled,
         activeDepartmentIds: parsed.data.activeDepartmentIds,
         ipAddress: req.ip,

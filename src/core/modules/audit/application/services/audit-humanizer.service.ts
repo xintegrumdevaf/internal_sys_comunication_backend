@@ -479,11 +479,36 @@ export function humanizeAuditEvent(
         break;
       }
       case "USER_LOGIN":
-        summary = `${actorLabel} inició sesión en la plataforma.`;
+      case "AGENT_LOGIN":
+        summary = `${actorLabel} inició sesión en la plataforma${areaSuffix}.`;
         break;
       case "USER_LOGOUT":
-        summary = `${actorLabel} cerró su sesión.`;
+      case "AGENT_LOGOUT": {
+        const durSec = asNumber(meta.durationSeconds);
+        const durPart =
+          durSec !== null ? ` tras ${formatDurationShort(Math.max(1, Math.round(durSec / 60)))} conectado` : "";
+        summary = `${actorLabel} cerró su sesión manualmente${durPart}${areaSuffix}.`;
         break;
+      }
+      case "AGENT_SESSION_EXPIRED_INACTIVITY": {
+        const durSec = asNumber(meta.durationSeconds);
+        const durPart =
+          durSec !== null ? ` (duración: ${formatDurationShort(Math.max(1, Math.round(durSec / 60)))})` : "";
+        summary = `Sesión de ${actorLabel} cerrada automáticamente por inactividad${durPart}${areaSuffix}.`;
+        break;
+      }
+      case "AGENT_SESSION_CLOSED_TAB": {
+        const durSec = asNumber(meta.durationSeconds);
+        const durPart =
+          durSec !== null ? ` (duración: ${formatDurationShort(Math.max(1, Math.round(durSec / 60)))})` : "";
+        summary = `Sesión de ${actorLabel} cerrada automáticamente al cerrar la pestaña${durPart}${areaSuffix}.`;
+        break;
+      }
+      case "SESSION_POLICY_UPDATED": {
+        const mins = asNumber(meta.inactivityTimeoutMinutes);
+        summary = `${actorLabel} actualizó la política de inactividad de sesión${mins !== null ? ` a ${formatDurationShort(mins)}` : ""}.`;
+        break;
+      }
       default: {
         summary = `${actorLabel} ejecutó ${event.action}${resourceLabel ? ` sobre ${resourceLabel}` : ""}${areaSuffix}.`;
         break;

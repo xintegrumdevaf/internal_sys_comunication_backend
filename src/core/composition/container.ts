@@ -23,6 +23,7 @@ import { createMetricsRouter } from "../../shared/monitoring/metrics.router";
 import { AuditRepositoryPg } from "../modules/audit/infrastructure/postgres/audit.repository.pg";
 import { ListAuditEventsUseCase } from "../modules/audit/application/use-cases/list-audit-events.use-case";
 import { GetAuditStatsUseCase } from "../modules/audit/application/use-cases/get-audit-stats.use-case";
+import { ListAgentSessionsUseCase } from "../modules/audit/application/use-cases/list-agent-sessions.use-case";
 import { createAuditRouter } from "../modules/audit/presentation/audit.router";
 
 import { MessageTemplateRepositoryPg } from "../modules/message-templates/infrastructure/postgres/message-template.repository.pg";
@@ -112,6 +113,8 @@ import { DepartmentRoutingService } from "../modules/departments/application/ser
 import { createDepartmentsAdminRouter } from "../modules/departments/presentation/admin/departments.router";
 
 import { SessionStoreRedis } from "../modules/auth/infrastructure/redis/session-store.repository.redis";
+import { AgentSessionRepositoryPg } from "../modules/auth/infrastructure/postgres/agent-session.repository.pg";
+import { SessionLifecycleService } from "../modules/auth/application/services/session-lifecycle.service";
 import { LoginUseCase } from "../modules/auth/application/use-cases/login.use-case";
 import { LogoutUseCase } from "../modules/auth/application/use-cases/logout.use-case";
 import { ChangePasswordUseCase } from "../modules/auth/application/use-cases/change-password.use-case";
@@ -1025,6 +1028,18 @@ export function createContainer(): Container {
     drainQueue: drainDepartmentQueue,
     logger,
   });
+  const agentSessionRepo = new AgentSessionRepositoryPg(pgPool);
+  const sessionLifecycle = new SessionLifecycleService({
+    sessionRepo: agentSessionRepo,
+    sessionStore,
+    agentRepo,
+    settingsService: systemSettingsService,
+    broadcaster,
+    auditRepo,
+    logger: logger.child({ module: "auth-session" }),
+  });
+  sessionLifecycle.start();
+  const listAgentSessions = new ListAgentSessionsUseCase(agentSessionRepo, agentRepo);
 
   const listN8nWorkflows = new ListN8nWorkflowsUseCase(n8nWorkflowRegistryRepo);
   const upsertN8nWorkflow = new UpsertN8nWorkflowUseCase({
@@ -1234,7 +1249,14 @@ export function createContainer(): Container {
   // A partir de aqui toda request pasa por la sesion real (docs/spec/06_BACKEND_GAPS.md
   // §1.b) — health, metrics y el webhook de WhatsApp quedan afuera a proposito (no
   // tienen identidad de agente; usan su propia verificacion).
-  app.use(createSessionMiddleware({ sessionStore, agentRepo, sessionTtlSeconds: env.SESSION_TTL_SECONDS }));
+  app.use(
+    createSessionMiddleware({
+      sessionStore,
+      agentRepo,
+      sessionTtlSeconds: env.SESSION_TTL_SECONDS,
+      sessionLifecycle,
+    }),
+  );
   app.use(
     createAuthRouter({
       login,
@@ -1245,6 +1267,7 @@ export function createContainer(): Container {
       auditRepo,
       agentRepo,
       sessionStore,
+      sessionLifecycle,
     }),
   );
 
@@ -1423,7 +1446,7 @@ export function createContainer(): Container {
     return res.redirect(302, `${frontendBase}/configuracion`);
   });
 
-  app.use(createAuditRouter({ listAuditEvents, getAuditStats }));
+  app.use(createAuditRouter({ listAuditEvents, getAuditStats, listAgentSessions }));
   app.use(
     createSettingsRouter({
       settingsService: systemSettingsService,
@@ -1435,6 +1458,7 @@ export function createContainer(): Container {
       sendTelegramAlert,
       telegramGateway,
       driveFileSyncStore,
+      auditRepo,
       appPublicUrl: env.APP_PUBLIC_URL,
     }),
   );
@@ -1484,7 +1508,13 @@ export function createContainer(): Container {
       departmentRepo,
     }),
   );
-  app.use(createRealtimeRouter({ broadcaster, drainQueue: drainDepartmentQueue }));
+  app.use(
+    createRealtimeRouter({
+      broadcaster,
+      drainQueue: drainDepartmentQueue,
+      sessionLifecycle,
+    }),
+  );
   app.use(
     createQualityRouter({
       listReviews: listQualityReviews,
@@ -1582,6 +1612,7 @@ export function createContainer(): Container {
   const shutdown = async (): Promise<void> => {
     scheduledReminderNotifier.stop();
     aiWaitingRescue.stop();
+    sessionLifecycle.stop();
     telegramAlertWatcher.stop();
     telegramDigestScheduler.stop();
     campaignWorker.stopWorker();

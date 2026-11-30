@@ -1,4 +1,5 @@
 export type AgentRole = "agent" | "manager" | "admin";
+export type AgentAvailabilityStatus = "available" | "paused" | "offline";
 
 export interface Agent {
   id: string;
@@ -16,6 +17,13 @@ export interface Agent {
    */
   activeDepartmentIds?: string[];
   active: boolean;
+  /**
+   * Estado de presencia operativa en la plataforma:
+   * - `available`: conectado y disponible para trabajar (puede atender manualmente y recibir auto-asignación si `autoAssignEnabled` está ON).
+   * - `paused`: conectado pero en pausa (no recibe asignación automática).
+   * - `offline`: desconectado / sin sesión activa.
+   */
+  availabilityStatus?: AgentAvailabilityStatus;
   /**
    * Opt-in al pool de auto-asignacion al escalar (`AutoAssignAgentService`).
    * Default `false`: un agente activo del departamento no recibe casos

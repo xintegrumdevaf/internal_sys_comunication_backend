@@ -3,24 +3,23 @@ import { env } from "../../../../shared/config/env";
 import { parseCookies, SESSION_COOKIE_NAME, sessionCookieOptions } from "../../../../shared/http/cookies";
 import type { AgentRepositoryPort } from "../../departments/application/ports/agent.repository.port";
 import type { SessionStorePort } from "../application/ports/session-store.port";
+import type { SessionLifecycleService } from "../application/services/session-lifecycle.service";
 
 export type SessionMiddlewareDeps = {
   sessionStore: SessionStorePort;
   agentRepo: AgentRepositoryPort;
   sessionTtlSeconds: number;
+  sessionLifecycle?: SessionLifecycleService;
 };
 
 /**
  * Corre en TODAS las requests (excepto health/webhook de WhatsApp) y pobla
- * `req.agent` a partir de la cookie real — reemplaza la confianza ciega en
- * `x-agent-id` de docs/spec/06_BACKEND_GAPS.md §1.b. No bloquea nada por si
- * sola (deja `req.agent = null` si no hay sesion valida); cada router decide
- * con `requireAuth`/`requireRole` (shared/http/require-auth.ts) si la ruta
- * necesita identidad.
+ * `req.agent` a partir de la sesión real.
  *
- * Expiracion deslizante: cada request autenticado renueva el TTL en Redis Y
- * el `Max-Age` de la cookie, para que "12 horas" signifique "12 horas desde
- * la ULTIMA actividad", no desde el login.
+ * Respeta el temporizador de inactividad configurable (`inactivityTimeoutMinutes`):
+ * - Peticiones marcadas con `x-background-poll: 1` (refetches automáticos de UI) NO renuevan
+ *   la última actividad real del usuario, evitando sesiones eternas sin uso.
+ * - Si la sesión superó el tiempo máximo de inactividad, se revoca en el acto.
  */
 export function createSessionMiddleware(deps: SessionMiddlewareDeps) {
   return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
@@ -36,8 +35,35 @@ export function createSessionMiddleware(deps: SessionMiddlewareDeps) {
       return;
     }
 
+    const isBackgroundPoll = req.header("x-background-poll") === "1";
+
     try {
-      const session = await deps.sessionStore.touch(token, deps.sessionTtlSeconds);
+      let effectiveTtlSeconds = deps.sessionTtlSeconds;
+      if (deps.sessionLifecycle) {
+        const policy = await deps.sessionLifecycle.getPolicy();
+        effectiveTtlSeconds = Math.max(300, policy.inactivityTimeoutMinutes * 60);
+
+        if (isBackgroundPoll) {
+          const expired = await deps.sessionLifecycle.isTokenExpiredByInactivity(token);
+          if (expired) {
+            res.clearCookie(SESSION_COOKIE_NAME, { path: "/" });
+            next();
+            return;
+          }
+        } else {
+          const { expired } = await deps.sessionLifecycle.recordRealActivity(token);
+          if (expired) {
+            res.clearCookie(SESSION_COOKIE_NAME, { path: "/" });
+            next();
+            return;
+          }
+        }
+      }
+
+      const session =
+        isBackgroundPoll && deps.sessionStore.get
+          ? await deps.sessionStore.get(token)
+          : await deps.sessionStore.touch(token, effectiveTtlSeconds);
       if (!session) {
         next();
         return;
@@ -46,7 +72,9 @@ export function createSessionMiddleware(deps: SessionMiddlewareDeps) {
       if (agent && agent.active) {
         req.agent = agent;
         req.sessionToken = token;
-        res.cookie(SESSION_COOKIE_NAME, token, sessionCookieOptions(env, deps.sessionTtlSeconds));
+        if (!bearerToken && !queryToken) {
+          res.cookie(SESSION_COOKIE_NAME, token, sessionCookieOptions(env, effectiveTtlSeconds));
+        }
       }
       next();
     } catch (error) {

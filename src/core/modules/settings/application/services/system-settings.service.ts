@@ -14,6 +14,8 @@ import {
   type AiModelTier,
   WhatsAppChannelSettingsSchema,
   AiProviderSettingsSchema,
+  SessionSecuritySettingsSchema,
+  type SessionSecuritySettings,
   maskSecret,
   mergeSecret,
   isMaskedValue,
@@ -32,6 +34,7 @@ const CHANNEL_SETTINGS_KEY = "channels.whatsapp";
 const AI_SETTINGS_KEY = "ai.provider";
 const NETWORK_TOPOLOGY_KEY = "network.topology";
 const TELEGRAM_SETTINGS_KEY = "telegram.alerts";
+const SESSION_SETTINGS_KEY = "security.session";
 
 export class SystemSettingsService {
   private cache = new Map<string, { value: unknown; cachedAt: number }>();
@@ -207,6 +210,38 @@ export class SystemSettingsService {
     } catch {
       return { waitingMinutes: 15, stuckMinutes: 5, queueOverflowMinutes: 15 };
     }
+  }
+
+  async getSessionSettings(): Promise<SessionSecuritySettings> {
+    const cached = this.cache.get(SESSION_SETTINGS_KEY);
+    if (cached && Date.now() - cached.cachedAt < this.CACHE_TTL_MS) {
+      return cached.value as SessionSecuritySettings;
+    }
+
+    try {
+      const dbValue = await this.repo.get<Partial<SessionSecuritySettings>>(SESSION_SETTINGS_KEY);
+      const parsed = SessionSecuritySettingsSchema.parse(dbValue ?? {});
+      this.cache.set(SESSION_SETTINGS_KEY, { value: parsed, cachedAt: Date.now() });
+      return parsed;
+    } catch {
+      return SessionSecuritySettingsSchema.parse({});
+    }
+  }
+
+  async updateSessionSettings(
+    input: Partial<SessionSecuritySettings>,
+    updatedBy?: string,
+  ): Promise<SessionSecuritySettings> {
+    const current = await this.getSessionSettings();
+    const validated = SessionSecuritySettingsSchema.parse({
+      inactivityTimeoutMinutes:
+        input.inactivityTimeoutMinutes ?? current.inactivityTimeoutMinutes,
+      tabCloseGraceSeconds: input.tabCloseGraceSeconds ?? current.tabCloseGraceSeconds,
+    });
+    await this.repo.set(SESSION_SETTINGS_KEY, validated, updatedBy);
+    this.invalidateCache(SESSION_SETTINGS_KEY);
+    this.cache.set(SESSION_SETTINGS_KEY, { value: validated, cachedAt: Date.now() });
+    return validated;
   }
 
   async updateChannelSettings(

@@ -25,6 +25,13 @@ export class SessionStoreRedis implements SessionStorePort {
     return { token, agentId, createdAt };
   }
 
+  async get(token: string): Promise<Session | null> {
+    const raw = await this.redis.get(KEY_PREFIX + token);
+    if (!raw) return null;
+    const record = JSON.parse(raw) as SessionRecord;
+    return { token, agentId: record.agentId, createdAt: new Date(record.createdAt) };
+  }
+
   async touch(token: string, ttlSeconds: number): Promise<Session | null> {
     const raw = await this.redis.get(KEY_PREFIX + token);
     if (!raw) return null;

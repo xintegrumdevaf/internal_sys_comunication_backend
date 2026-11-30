@@ -75,6 +75,7 @@ export class DrainDepartmentQueueService {
     const allAgents = await this.deps.agentRepo.list();
     const roleEligible = allAgents.filter((a) => {
       if (!a.active || !a.autoAssignEnabled) return false;
+      if (a.availabilityStatus === "paused" || a.availabilityStatus === "offline") return false;
       if (a.role !== "agent" && a.role !== "manager") return false;
       if (this.deps.broadcaster && !this.deps.broadcaster.isUserConnected(a.id)) {
         return false;

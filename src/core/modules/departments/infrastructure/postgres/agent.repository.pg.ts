@@ -1,5 +1,5 @@
 import type { Pool } from "pg";
-import type { Agent, AgentRole } from "../../domain/agent.entity";
+import type { Agent, AgentAvailabilityStatus, AgentRole } from "../../domain/agent.entity";
 import type {
   AgentRepositoryPort,
   CreateAgentInput,
@@ -13,6 +13,7 @@ type AgentRow = {
   role: AgentRole;
   primary_department_id: string | null;
   active: boolean;
+  availability_status?: AgentAvailabilityStatus | null;
   auto_assign_enabled: boolean;
   must_change_password: boolean;
   created_at: Date;
@@ -31,6 +32,8 @@ function mapRow(row: AgentRow): Agent {
     departmentIds: row.department_ids ?? [],
     activeDepartmentIds: row.active_department_ids ?? undefined,
     active: row.active,
+    availabilityStatus:
+      row.availability_status ?? (row.auto_assign_enabled ? "available" : "offline"),
     autoAssignEnabled: row.auto_assign_enabled,
     mustChangePassword: row.must_change_password,
     createdAt: row.created_at,
@@ -127,6 +130,10 @@ export class AgentRepositoryPg implements AgentRepositoryPort {
     if (patch.active !== undefined) {
       sets.push(`active = $${i++}`);
       values.push(patch.active);
+    }
+    if (patch.availabilityStatus !== undefined) {
+      sets.push(`availability_status = $${i++}`);
+      values.push(patch.availabilityStatus);
     }
     if (patch.autoAssignEnabled !== undefined) {
       sets.push(`auto_assign_enabled = $${i++}`);

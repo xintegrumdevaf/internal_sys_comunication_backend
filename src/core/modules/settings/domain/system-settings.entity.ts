@@ -85,6 +85,18 @@ export const AiProviderSettingsSchema = z.object({
 export type AiProviderSettings = z.infer<typeof AiProviderSettingsSchema>;
 
 /**
+ * Política configurable de sesiones e inactividad de agentes.
+ */
+export const SessionSecuritySettingsSchema = z.object({
+  /** Tiempo máximo sin actividad real antes de cerrar sesión automáticamente (minutos). */
+  inactivityTimeoutMinutes: z.number().int().min(5).max(720).default(120),
+  /** Ventana de gracia tras cierre/desconexión SSE de la pestaña para distinguir F5 de cierre real (segundos). */
+  tabCloseGraceSeconds: z.number().int().min(10).max(120).default(25),
+});
+
+export type SessionSecuritySettings = z.infer<typeof SessionSecuritySettingsSchema>;
+
+/**
  * Estado general del setup para el onboarding inicial en frontend.
  */
 export interface SystemSetupStatus {

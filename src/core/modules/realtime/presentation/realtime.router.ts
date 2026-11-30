@@ -2,10 +2,12 @@ import { Router, type Response } from "express";
 import { requireAuth } from "../../../../shared/http/require-auth";
 import type { RealtimeBroadcaster, RealtimeEvent } from "../application/realtime-broadcaster";
 import type { DrainDepartmentQueueService } from "../../escalation/application/services/drain-department-queue.service";
+import type { SessionLifecycleService } from "../../auth/application/services/session-lifecycle.service";
 
 export type RealtimeRouterDeps = {
   broadcaster: RealtimeBroadcaster;
   drainQueue?: DrainDepartmentQueueService;
+  sessionLifecycle?: SessionLifecycleService;
 };
 
 /**
@@ -47,6 +49,8 @@ export function createRealtimeRouter(deps: RealtimeRouterDeps): Router {
         send,
       });
 
+      deps.sessionLifecycle?.cancelTabClose(agent.id);
+
       if (deps.drainQueue) {
         void deps.drainQueue.drainQueueForAgent(agent.id).catch(() => {});
       }
@@ -64,11 +68,15 @@ export function createRealtimeRouter(deps: RealtimeRouterDeps): Router {
         }
       }, 25000);
 
+      const sessionToken = req.sessionToken;
       const cleanup = () => {
         if (cleanedUp) return;
         cleanedUp = true;
         clearInterval(keepAlive);
         unsubscribe();
+        if (!deps.broadcaster.isUserConnected(agent.id)) {
+          deps.sessionLifecycle?.scheduleTabClose(agent.id, sessionToken);
+        }
       };
 
       req.on("close", cleanup);

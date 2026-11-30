@@ -14,6 +14,7 @@ import type { SendTelegramDigestUseCase } from "../../telegram/application/use-c
 import type { SendTelegramAlertUseCase } from "../../telegram/application/use-cases/send-telegram-alert.use-case";
 import type { TelegramGatewayPort } from "../../telegram/application/ports/telegram-gateway.port";
 import type { DriveFileSyncStorePort } from "../../telegram/application/ports/drive-file-sync.store.port";
+import type { AuditRepositoryPort } from "../../audit/application/ports/audit.repository.port";
 import {
   DEFAULT_TELEGRAM_DRIVE_MONITOR,
   computeDriveFileStaleness,
@@ -36,6 +37,7 @@ export interface SettingsRouterDeps {
   sendTelegramAlert?: SendTelegramAlertUseCase;
   telegramGateway?: TelegramGatewayPort;
   driveFileSyncStore?: DriveFileSyncStorePort;
+  auditRepo?: AuditRepositoryPort;
   appPublicUrl?: string;
 }
 
@@ -1629,6 +1631,61 @@ export function createSettingsRouter(deps: SettingsRouterDeps): Router {
           routers: fullRouters,
         },
       });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  /**
+   * GET /api/settings/session-policy
+   * Accesible a cualquier agente autenticado para conocer el tiempo de inactividad configurado.
+   */
+  router.get("/api/settings/session-policy", async (req, res, next) => {
+    try {
+      requireAuth(req);
+      const policy = await deps.settingsService.getSessionSettings();
+      res.json({ data: policy });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  /**
+   * GET /api/admin/settings/session
+   */
+  router.get("/api/admin/settings/session", async (req, res, next) => {
+    try {
+      requireRole(req, ["admin", "manager"]);
+      const policy = await deps.settingsService.getSessionSettings();
+      res.json({ data: policy });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  /**
+   * PUT /api/admin/settings/session
+   */
+  router.put("/api/admin/settings/session", async (req, res, next) => {
+    try {
+      const admin = requireRole(req, ["admin"]);
+      const before = await deps.settingsService.getSessionSettings();
+      const updated = await deps.settingsService.updateSessionSettings(req.body ?? {}, admin.id);
+      if (deps.auditRepo) {
+        await deps.auditRepo.record({
+          action: "SESSION_POLICY_UPDATED",
+          category: "security",
+          resourceType: "settings",
+          resourceId: "security.session",
+          actorType: "agent",
+          actorId: admin.id,
+          departmentId: admin.primaryDepartmentId,
+          beforeState: before,
+          afterState: updated,
+          metadata: updated,
+        });
+      }
+      res.json({ data: updated });
     } catch (err) {
       next(err);
     }

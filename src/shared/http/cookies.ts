@@ -37,13 +37,13 @@ export function parseCookies(header: string | undefined): Record<string, string>
  * `Secure` solo se exige en produccion para no romper `http://localhost` en
  * desarrollo.
  */
-export function sessionCookieOptions(env: Env, ttlSeconds: number): CookieOptions {
+export function sessionCookieOptions(env: Env, _ttlSeconds?: number): CookieOptions {
   const isHttps = env.APP_PUBLIC_URL?.startsWith("https://") ?? false;
   return {
     httpOnly: true,
     sameSite: isHttps ? "none" : "lax",
     secure: isHttps,
     path: "/",
-    maxAge: ttlSeconds * 1000,
+    // Session cookie sin maxAge persistente: no sobrevive al cierre del navegador.
   };
 }
