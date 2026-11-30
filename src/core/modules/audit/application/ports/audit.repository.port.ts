@@ -49,6 +49,37 @@ export type AuditStats = {
   topActors: Array<{ actorId: string; actorName: string; count: number }>;
 };
 
+export type AuditContextLookupInput = {
+  agentIds: string[];
+  departmentIds: string[];
+  caseIds: string[];
+  conversationIds: string[];
+};
+
+export type AuditContextLookupResult = {
+  agents: Record<string, { name: string; email: string | null }>;
+  departments: Record<string, { name: string }>;
+  cases: Record<
+    string,
+    {
+      workflowType: string;
+      status: string;
+      departmentId: string | null;
+      departmentName: string | null;
+      customerName: string | null;
+      customerPhone: string | null;
+      conversationId: string;
+    }
+  >;
+  conversations: Record<
+    string,
+    {
+      customerName: string | null;
+      customerPhone: string | null;
+    }
+  >;
+};
+
 export interface AuditRepositoryPort {
   /**
    * AGENTS.md no-negociable: "toda accion de escritura queda en audit_event".
@@ -56,4 +87,5 @@ export interface AuditRepositoryPort {
   record(input: RecordAuditEventInput): Promise<void>;
   list(filterOrLimit: number | ListAuditEventsFilter): Promise<{ events: AuditEvent[]; nextCursor: string | null }>;
   getStats(filter?: AuditStatsFilter): Promise<AuditStats>;
+  resolveContext?(input: AuditContextLookupInput): Promise<AuditContextLookupResult>;
 }

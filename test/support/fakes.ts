@@ -506,6 +506,7 @@ export class DepartmentRepositoryFake implements DepartmentRepositoryPort {
       visibility: department.visibility ?? "shared",
       maxConcurrentCases: department.maxConcurrentCases ?? 6,
       fallbackDepartmentId: department.fallbackDepartmentId ?? null,
+      aiWaitingRescueMinutes: department.aiWaitingRescueMinutes ?? null,
       active: department.active ?? true,
       createdAt: department.createdAt ?? now,
     };

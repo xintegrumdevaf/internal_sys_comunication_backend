@@ -200,12 +200,12 @@ export class SystemSettingsService {
     try {
       const s = await this.getAiSettings();
       return {
-        waitingMinutes: s.aiWaitingRescueMinutes ?? 45,
+        waitingMinutes: s.aiWaitingRescueMinutes ?? 15,
         stuckMinutes: s.aiStuckRescueMinutes ?? 5,
         queueOverflowMinutes: s.queueOverflowMinutes ?? 15,
       };
     } catch {
-      return { waitingMinutes: 45, stuckMinutes: 5, queueOverflowMinutes: 15 };
+      return { waitingMinutes: 15, stuckMinutes: 5, queueOverflowMinutes: 15 };
     }
   }
 

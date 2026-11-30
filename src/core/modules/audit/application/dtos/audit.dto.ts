@@ -1,12 +1,21 @@
 import type { AuditActorType, AuditCategory } from "../../domain/audit-event.entity";
 import type { AgentRole } from "../../../departments/domain/agent.entity";
 
+export interface AuditDetailItem {
+  label: string;
+  value: string;
+  technicalId?: string;
+}
+
 export interface AuditEventDto {
   id: string;
   action: string;
   category: AuditCategory;
   resourceType: string;
   resourceId: string;
+  resourceLabel: string | null;
+  summary: string;
+  details: AuditDetailItem[];
   actor: {
     id: string | null;
     name: string;

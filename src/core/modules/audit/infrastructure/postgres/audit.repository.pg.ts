@@ -1,5 +1,7 @@
 import type { Pool } from "pg";
 import type {
+  AuditContextLookupInput,
+  AuditContextLookupResult,
   AuditRepositoryPort,
   AuditStats,
   AuditStatsFilter,
@@ -12,6 +14,7 @@ import type {
   AuditEvent,
 } from "../../domain/audit-event.entity";
 import type { AgentRole } from "../../../departments/domain/agent.entity";
+import { queryAuditContext } from "./audit-context.query";
 
 type AuditRow = {
   id: string;
@@ -303,5 +306,9 @@ export class AuditRepositoryPg implements AuditRepositoryPort {
       topActions,
       topActors,
     };
+  }
+
+  async resolveContext(input: AuditContextLookupInput): Promise<AuditContextLookupResult> {
+    return queryAuditContext(this.pool, input);
   }
 }

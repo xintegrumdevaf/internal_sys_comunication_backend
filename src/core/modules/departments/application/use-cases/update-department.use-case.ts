@@ -27,6 +27,7 @@ export type UpdateDepartmentInput = {
     visibility?: DepartmentVisibility;
     maxConcurrentCases?: number;
     fallbackDepartmentId?: string | null;
+    aiWaitingRescueMinutes?: number | null;
     active?: boolean;
     cases?: UpdateDepartmentCaseItem[];
   };
@@ -78,6 +79,7 @@ export class UpdateDepartmentUseCase {
       visibility: input.patch.visibility,
       maxConcurrentCases: input.patch.maxConcurrentCases,
       fallbackDepartmentId: resolvedFallbackId,
+      aiWaitingRescueMinutes: input.patch.aiWaitingRescueMinutes,
       active: input.patch.active,
     });
 
@@ -157,10 +159,33 @@ export class UpdateDepartmentUseCase {
 
     await this.deps.auditRepo.record({
       action: "DEPARTMENT_UPDATED",
+      category: "data_change",
       resourceType: "department",
       resourceId: department.id,
       actorId: input.actorId,
-      metadata: input.patch,
+      departmentId: department.id,
+      beforeState: {
+        name: department.name,
+        slug: department.slug,
+        visibility: department.visibility,
+        maxConcurrentCases: department.maxConcurrentCases,
+        fallbackDepartmentId: department.fallbackDepartmentId ?? null,
+        aiWaitingRescueMinutes: department.aiWaitingRescueMinutes ?? null,
+        active: department.active,
+      },
+      afterState: {
+        name: updated.name,
+        slug: updated.slug,
+        visibility: updated.visibility,
+        maxConcurrentCases: updated.maxConcurrentCases,
+        fallbackDepartmentId: updated.fallbackDepartmentId ?? null,
+        aiWaitingRescueMinutes: updated.aiWaitingRescueMinutes ?? null,
+        active: updated.active,
+      },
+      metadata: {
+        departmentName: updated.name,
+        ...input.patch,
+      },
     });
 
     this.deps.logger.info({ departmentId: department.id, actorId: input.actorId }, "departamento actualizado");

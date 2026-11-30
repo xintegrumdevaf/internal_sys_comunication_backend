@@ -22,5 +22,10 @@ export interface Department {
    * pasa un umbral de espera sin ningún asesor conectado/en turno.
    */
   fallbackDepartmentId?: string | null;
+  /**
+   * Minutos máximos en espera de respuesta del cliente con IA (`WAITING_USER`) antes de
+   * derivar automáticamente el caso a este departamento. Si es `null`, hereda el valor global.
+   */
+  aiWaitingRescueMinutes?: number | null;
   createdAt: Date;
 }

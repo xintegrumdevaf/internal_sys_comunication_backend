@@ -21,6 +21,7 @@ type DepartmentRow = {
   active: boolean;
   max_concurrent_cases: number;
   fallback_department_id?: string | null;
+  ai_waiting_rescue_minutes?: number | null;
   created_at: Date;
 };
 
@@ -49,6 +50,10 @@ function mapRow(row: DepartmentRow): Department {
       ? Number(row.max_concurrent_cases)
       : 6,
     fallbackDepartmentId: row.fallback_department_id ?? null,
+    aiWaitingRescueMinutes:
+      row.ai_waiting_rescue_minutes !== undefined && row.ai_waiting_rescue_minutes !== null
+        ? Number(row.ai_waiting_rescue_minutes)
+        : null,
     createdAt: row.created_at,
   };
 }
@@ -96,13 +101,14 @@ export class DepartmentRepositoryPg implements DepartmentRepositoryPort {
 
   async create(input: CreateDepartmentInput): Promise<Department> {
     const { rows } = await this.pool.query<DepartmentRow>(
-      `INSERT INTO department (slug, name, description, visibility, max_concurrent_cases, fallback_department_id)
-       VALUES ($1, $2, $3, $4, $5, $6)
+      `INSERT INTO department (slug, name, description, visibility, max_concurrent_cases, fallback_department_id, ai_waiting_rescue_minutes)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
        ON CONFLICT (slug) DO UPDATE SET
          name = EXCLUDED.name,
          description = EXCLUDED.description,
          max_concurrent_cases = EXCLUDED.max_concurrent_cases,
-         fallback_department_id = EXCLUDED.fallback_department_id
+         fallback_department_id = EXCLUDED.fallback_department_id,
+         ai_waiting_rescue_minutes = EXCLUDED.ai_waiting_rescue_minutes
        RETURNING *`,
       [
         input.slug,
@@ -111,6 +117,7 @@ export class DepartmentRepositoryPg implements DepartmentRepositoryPort {
         input.visibility ?? "shared",
         input.maxConcurrentCases ?? 6,
         input.fallbackDepartmentId ?? null,
+        input.aiWaitingRescueMinutes ?? null,
       ],
     );
     return mapRow(rows[0]!);
@@ -144,6 +151,10 @@ export class DepartmentRepositoryPg implements DepartmentRepositoryPort {
     if (input.fallbackDepartmentId !== undefined) {
       values.push(input.fallbackDepartmentId ?? null);
       fields.push(`fallback_department_id = $${values.length}`);
+    }
+    if (input.aiWaitingRescueMinutes !== undefined) {
+      values.push(input.aiWaitingRescueMinutes ?? null);
+      fields.push(`ai_waiting_rescue_minutes = $${values.length}`);
     }
     if (input.active !== undefined) {
       values.push(input.active);

@@ -45,6 +45,7 @@ const createBodySchema = z.object({
   visibility: visibilitySchema.optional(),
   maxConcurrentCases: z.number().int().min(1).max(50).optional(),
   fallbackDepartmentId: z.string().uuid().nullish(),
+  aiWaitingRescueMinutes: z.number().int().min(1).max(1440).nullish(),
   cases: z.array(caseItemSchema).optional(),
 });
 
@@ -55,6 +56,7 @@ const updateBodySchema = z.object({
   visibility: visibilitySchema.optional(),
   maxConcurrentCases: z.number().int().min(1).max(50).optional(),
   fallbackDepartmentId: z.string().uuid().nullish(),
+  aiWaitingRescueMinutes: z.number().int().min(1).max(1440).nullish(),
   active: z.boolean().optional(),
   cases: z.array(caseItemSchema).optional(),
 });

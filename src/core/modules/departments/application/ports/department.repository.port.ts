@@ -11,6 +11,7 @@ export type CreateDepartmentInput = {
   visibility?: DepartmentVisibility;
   maxConcurrentCases?: number;
   fallbackDepartmentId?: string | null;
+  aiWaitingRescueMinutes?: number | null;
 };
 
 export type UpdateDepartmentInput = Partial<CreateDepartmentInput> & {

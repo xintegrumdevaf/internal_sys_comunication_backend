@@ -23,6 +23,7 @@ export type CreateDepartmentInput = {
   visibility?: DepartmentVisibility;
   maxConcurrentCases?: number;
   fallbackDepartmentId?: string | null;
+  aiWaitingRescueMinutes?: number | null;
   actorId: string;
   cases?: CreateDepartmentCaseItem[];
 };
@@ -69,6 +70,7 @@ export class CreateDepartmentUseCase {
       visibility: input.visibility ?? "shared",
       maxConcurrentCases: input.maxConcurrentCases ?? 6,
       fallbackDepartmentId,
+      aiWaitingRescueMinutes: input.aiWaitingRescueMinutes ?? null,
     });
 
     const createdCases: DepartmentCaseRouting[] = [];
@@ -108,12 +110,17 @@ export class CreateDepartmentUseCase {
 
     await this.deps.auditRepo.record({
       action: "DEPARTMENT_CREATED",
+      category: "data_change",
       resourceType: "department",
       resourceId: department.id,
       actorId: input.actorId,
+      departmentId: department.id,
       metadata: {
+        name: department.name,
         slug: department.slug,
         visibility: department.visibility,
+        maxConcurrentCases: department.maxConcurrentCases,
+        aiWaitingRescueMinutes: department.aiWaitingRescueMinutes ?? null,
         casesCount: createdCases.length,
       },
     });

@@ -785,6 +785,8 @@ export function createContainer(): Container {
     escalationService,
     departmentResolver,
     departmentRepo,
+    agentRepo,
+    auditRepo,
     messageRepo,
     broadcaster,
     settingsService: systemSettingsService,

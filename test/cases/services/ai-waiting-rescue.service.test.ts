@@ -47,6 +47,8 @@ function buildHarness() {
     escalationService,
     departmentResolver,
     departmentRepo,
+    agentRepo,
+    auditRepo,
     messageRepo,
     broadcaster,
     logger: silentLogger,
@@ -58,6 +60,7 @@ function buildHarness() {
     escalationRepo,
     departmentRepo,
     agentRepo,
+    auditRepo,
     messageRepo,
     service,
   };
@@ -160,11 +163,11 @@ describe("AiWaitingRescueService", () => {
     expect(auto?.disabledReason).toBe("AI_STUCK_TIMEOUT");
   });
 
-  it("no toca casos WAITING_USER recientes (< 45 min) ni conversaciones ya cerradas", async () => {
+  it("no toca casos WAITING_USER recientes (< 15 min) ni conversaciones ya cerradas", async () => {
     const { caseRepo, conversationRepo, departmentRepo, service } = buildHarness();
     const billingDept = departmentRepo.seed({ slug: "facturacion", name: "Facturación" });
 
-    // Caso reciente (20 min)
+    // Caso reciente (8 min)
     const convRecent = conversationRepo.createOpen({ status: "open" });
     const { case: recent } = await caseRepo.create({
       conversationId: convRecent.id,
@@ -183,7 +186,7 @@ describe("AiWaitingRescueService", () => {
       currentState: "WAITING_USER_CLIENT",
       expiresAt: null,
     });
-    tRecent.case.lastActivityAt = new Date(Date.now() - 20 * 60_000);
+    tRecent.case.lastActivityAt = new Date(Date.now() - 8 * 60_000);
 
     // Caso viejo pero en conversación cerrada
     const convClosed = conversationRepo.createOpen({ status: "closed" });
@@ -210,5 +213,92 @@ describe("AiWaitingRescueService", () => {
     expect(rescued).toBe(0);
     expect((await caseRepo.findById(recent.id))?.case.status).toBe("WAITING_USER");
     expect((await caseRepo.findById(closedCase.id))?.case.status).toBe("WAITING_USER");
+  });
+
+  it("respeta aiWaitingRescueMinutes configurado en el departamento (menor y mayor al global) y registra auditoría legible", async () => {
+    const { caseRepo, conversationRepo, departmentRepo, agentRepo, auditRepo, messageRepo, service } =
+      buildHarness();
+
+    const fastDept = departmentRepo.seed({
+      slug: "soporte-fast",
+      name: "Soporte Técnico",
+      aiWaitingRescueMinutes: 10,
+    });
+    const slowDept = departmentRepo.seed({
+      slug: "ventas-slow",
+      name: "Ventas",
+      aiWaitingRescueMinutes: 60,
+    });
+    const agent = agentRepo.seed({
+      name: "Jessica Chicaiza",
+      email: "jessica@isp.local",
+      role: "agent",
+      primaryDepartmentId: fastDept.id,
+      autoAssignEnabled: true,
+    });
+
+    // Caso en Soporte (umbral 10 min) con 12 min en espera -> debe rescatarse
+    const convFast = conversationRepo.createOpen({ status: "open" });
+    const { case: fastCase } = await caseRepo.create({
+      conversationId: convFast.id,
+      workflowType: "SUPPORT_INTERNET",
+      departmentId: fastDept.id,
+      context: { workflowType: "SUPPORT_INTERNET", data: {} },
+      initialState: "WAITING_USER_ID",
+      expiresAt: null,
+    });
+    const tFast = await caseRepo.applyTransition({
+      caseId: fastCase.id,
+      expectedCaseVersion: fastCase.version,
+      expectedWorkflowVersion: 1,
+      status: "WAITING_USER",
+      context: fastCase.context,
+      currentState: "WAITING_USER_ID",
+      expiresAt: null,
+    });
+    tFast.case.lastActivityAt = new Date(Date.now() - 12 * 60_000);
+
+    // Caso en Ventas (umbral 60 min) con 50 min en espera -> NO debe rescatarse aunque supere el global de 45 min
+    const convSlow = conversationRepo.createOpen({ status: "open" });
+    const { case: slowCase } = await caseRepo.create({
+      conversationId: convSlow.id,
+      workflowType: "SALES",
+      departmentId: slowDept.id,
+      context: { workflowType: "SALES", data: {} },
+      initialState: "WAITING_USER_INFO",
+      expiresAt: null,
+    });
+    const tSlow = await caseRepo.applyTransition({
+      caseId: slowCase.id,
+      expectedCaseVersion: slowCase.version,
+      expectedWorkflowVersion: 1,
+      status: "WAITING_USER",
+      context: slowCase.context,
+      currentState: "WAITING_USER_INFO",
+      expiresAt: null,
+    });
+    tSlow.case.lastActivityAt = new Date(Date.now() - 50 * 60_000);
+
+    const rescued = await service.rescueStaleCases(new Date());
+    expect(rescued).toBe(1);
+
+    const updatedFast = await caseRepo.findById(fastCase.id);
+    expect(updatedFast?.case.status).toBe("HUMAN_ACTIVE");
+    expect(updatedFast?.case.assignedAgentId).toBe(agent.id);
+
+    const updatedSlow = await caseRepo.findById(slowCase.id);
+    expect(updatedSlow?.case.status).toBe("WAITING_USER");
+
+    const fastMsgs = await messageRepo.listByConversation(convFast.id);
+    expect(fastMsgs[0]?.body).toContain("límite configurado: 10 min");
+
+    const auditEntry = auditRepo.events.find((e) => e.action === "CASE_AI_TIMEOUT_RESCUED");
+    expect(auditEntry).toBeDefined();
+    expect(auditEntry?.departmentId).toBe(fastDept.id);
+    expect(auditEntry?.actorType).toBe("system");
+    expect(auditEntry?.metadata?.thresholdMinutes).toBe(10);
+    expect(auditEntry?.metadata?.thresholdSource).toBe("department");
+    expect(auditEntry?.metadata?.assignedAgentName).toBe("Jessica Chicaiza");
+    expect(String(auditEntry?.metadata?.summary)).toContain("límite del departamento Soporte Técnico: 10 min");
   });
 });

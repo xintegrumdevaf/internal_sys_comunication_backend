@@ -149,11 +149,14 @@ export class TransferCaseUseCase {
       resourceType: "case",
       resourceId: aggregate.case.id,
       actorId: input.agentUserId,
+      departmentId: targetDeptId,
       metadata: {
         toDepartmentId: targetDeptId,
+        toDepartmentName: dept?.name ?? null,
         reason,
         previousDepartmentId: aggregate.case.departmentId,
         assignedAgentId: assignedAgent ? assignedAgent.id : null,
+        assignedAgentName: assignedAgent ? assignedAgent.name : null,
       },
     });
 
@@ -163,10 +166,14 @@ export class TransferCaseUseCase {
         resourceType: "case",
         resourceId: aggregate.case.id,
         actorId: input.agentUserId,
+        departmentId: targetDeptId,
         metadata: {
           assignedAgentId: assignedAgent.id,
+          assignedAgentName: assignedAgent.name,
           departmentId: targetDeptId,
+          departmentName: dept?.name ?? null,
           reason: input.toAgentId ? "manual_transfer" : "transfer_auto_assign",
+          transferNote: reason || undefined,
         },
       });
     }
