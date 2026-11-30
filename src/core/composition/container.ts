@@ -553,7 +553,13 @@ export function createContainer(): Container {
     qualityTimeoutMs: env.AI_QUALITY_TIMEOUT_MS,
     chunkSize: env.QUALITY_ANALYSIS_CHUNK_SIZE,
   });
-  const expirationService = new ExpirationService(caseRepo, casesLogger, enqueueQualityReview);
+  const expirationService = new ExpirationService(
+    caseRepo,
+    casesLogger,
+    enqueueQualityReview,
+    auditRepo,
+    messageRepo,
+  );
   const listQualityReviews = new ListQualityReviewsUseCase({ qualityRepo, agentRepo });
   const getQualityReview = new GetQualityReviewUseCase({ qualityRepo, agentRepo });
   const getAgentQualityStats = new GetAgentQualityStatsUseCase({ qualityRepo, agentRepo });
@@ -623,6 +629,7 @@ export function createContainer(): Container {
     caseRepo,
     escalationRepo,
     conversationRepo,
+    messageRepo,
     auditRepo,
     broadcaster,
     logger: escalationLogger,
@@ -639,6 +646,7 @@ export function createContainer(): Container {
     broadcaster,
     autoAssign: autoAssignAgent,
     auditRepo,
+    messageRepo,
   });
   const claimCase = new ClaimCaseUseCase({
     caseRepo,
@@ -648,6 +656,7 @@ export function createContainer(): Container {
     auditRepo,
     logger: escalationLogger,
     conversationRepo,
+    messageRepo,
     broadcaster,
   });
   const assignCase = new AssignCaseUseCase({
@@ -674,6 +683,8 @@ export function createContainer(): Container {
     agentRepo,
     departmentRepo,
     conversationRepo,
+    messageRepo,
+    broadcaster,
     auditRepo,
     drainQueue: drainDepartmentQueue,
     logger: escalationLogger,
@@ -711,6 +722,9 @@ export function createContainer(): Container {
     identity: conversationIdentity,
     escalationService,
     departmentResolver,
+    auditRepo,
+    messageRepo,
+    broadcaster,
   });
   const processBufferedMessages = new ProcessBufferedMessagesUseCase({
     caseRepo,
@@ -737,6 +751,9 @@ export function createContainer(): Container {
   const cancelCase = new CancelCaseUseCase({
     caseRepo,
     conversationRepo,
+    auditRepo,
+    messageRepo,
+    broadcaster,
     logger: casesLogger,
     enqueueQualityReview,
     drainQueue: drainDepartmentQueue,
@@ -755,6 +772,8 @@ export function createContainer(): Container {
   const scheduleCase = new ScheduleCaseUseCase({
     caseRepo,
     conversationRepo,
+    messageRepo,
+    agentRepo,
     auditRepo,
     logger: casesLogger,
     broadcaster,
@@ -1246,6 +1265,7 @@ export function createContainer(): Container {
       whatsappSender,
       templateRepo: messageTemplateRepo,
       mediaStorage,
+      auditRepo,
     }),
   );
   app.use(

@@ -3,6 +3,8 @@ import type { Logger } from "../../../../../shared/logging/logger";
 import type { Case, CaseStatus } from "../../domain/case.entity";
 import type { CaseRepositoryPort } from "../ports/case.repository.port";
 import type { ConversationRepositoryPort } from "../../../conversations/application/ports/conversation.repository.port";
+import type { MessageRepositoryPort } from "../../../conversations/application/ports/message.repository.port";
+import type { AgentRepositoryPort } from "../../../departments/application/ports/agent.repository.port";
 import type { AuditRepositoryPort } from "../../../audit/application/ports/audit.repository.port";
 import type { RealtimeBroadcaster } from "../../../realtime/application/realtime-broadcaster";
 
@@ -16,6 +18,8 @@ export class ScheduleCaseUseCase {
     private readonly deps: {
       caseRepo: CaseRepositoryPort;
       conversationRepo?: ConversationRepositoryPort;
+      messageRepo?: MessageRepositoryPort;
+      agentRepo?: AgentRepositoryPort;
       auditRepo: AuditRepositoryPort;
       logger: Logger;
       broadcaster?: RealtimeBroadcaster;
@@ -79,12 +83,43 @@ export class ScheduleCaseUseCase {
       agentUserId: input.agentUserId,
     });
 
+    if (this.deps.messageRepo) {
+      const actor = this.deps.agentRepo
+        ? await this.deps.agentRepo.findById(input.agentUserId)
+        : null;
+      const actorName = actor?.name ?? "Agente";
+      const scheduledLabel = input.scheduledAt.toLocaleString("es-EC", {
+        timeZone: "America/Guayaquil",
+        dateStyle: "short",
+        timeStyle: "short",
+      });
+      const sysMsg = await this.deps.messageRepo.insertOutbound({
+        conversationId: aggregate.case.conversationId,
+        author: "system",
+        body: `⏳ Caso puesto en espera (${scheduleTag}) por ${actorName} hasta ${scheduledLabel}.`,
+        caseId: aggregate.case.id,
+        agentId: input.agentUserId,
+        status: "sent",
+      });
+      this.deps.broadcaster?.publish({
+        type: "MESSAGE_SENT",
+        conversationId: aggregate.case.conversationId,
+        messageId: sysMsg.id,
+        author: "system",
+      });
+    }
+
     await this.deps.auditRepo.record({
       action: "CASE_SCHEDULED",
+      category: "operational",
       resourceType: "case",
       resourceId: aggregate.case.id,
       actorId: input.agentUserId,
-      metadata: schedulingMetadata,
+      departmentId: aggregate.case.departmentId,
+      metadata: {
+        ...schedulingMetadata,
+        departmentId: aggregate.case.departmentId,
+      },
     });
 
     this.deps.logger.info(

@@ -1,5 +1,8 @@
 import { TERMINAL_CASE_STATUSES, type Case } from "../../domain/case.entity";
 import type { CaseRepositoryPort } from "../ports/case.repository.port";
+import type { AuditRepositoryPort } from "../../../audit/application/ports/audit.repository.port";
+import type { MessageRepositoryPort } from "../../../conversations/application/ports/message.repository.port";
+import type { RealtimeBroadcaster } from "../../../realtime/application/realtime-broadcaster";
 import type { Logger } from "../../../../../shared/logging/logger";
 import type { EnqueueQualityReviewService } from "../../../quality/application/services/enqueue-quality-review.service";
 
@@ -13,7 +16,43 @@ export class ExpirationService {
     private readonly caseRepo: CaseRepositoryPort,
     private readonly logger: Logger,
     private readonly enqueueQualityReview?: EnqueueQualityReviewService,
+    private readonly auditRepo?: AuditRepositoryPort,
+    private readonly messageRepo?: MessageRepositoryPort,
+    private readonly broadcaster?: RealtimeBroadcaster,
   ) {}
+
+  private async recordExpirationTrace(caseEntity: Case, lazy: boolean): Promise<void> {
+    if (this.messageRepo) {
+      const sysMsg = await this.messageRepo.insertOutbound({
+        conversationId: caseEntity.conversationId,
+        author: "system",
+        body: "⌛ Caso cerrado automáticamente por expiración tras inactividad.",
+        caseId: caseEntity.id,
+        status: "sent",
+      });
+      this.broadcaster?.publish({
+        type: "MESSAGE_SENT",
+        conversationId: caseEntity.conversationId,
+        messageId: sysMsg.id,
+        author: "system",
+      });
+    }
+    await this.auditRepo?.record({
+      action: "CASE_EXPIRED",
+      category: "system",
+      resourceType: "case",
+      resourceId: caseEntity.id,
+      actorType: "system",
+      actorId: null,
+      departmentId: caseEntity.departmentId,
+      metadata: {
+        reason: "TIMEOUT",
+        workflowType: caseEntity.workflowType,
+        departmentId: caseEntity.departmentId,
+        mode: lazy ? "lazy" : "sweep",
+      },
+    });
+  }
 
   isExpired(caseEntity: Case, now: Date = new Date()): boolean {
     if (TERMINAL_CASE_STATUSES.includes(caseEntity.status)) {
@@ -48,6 +87,7 @@ export class ExpirationService {
       expiresAt: null,
     });
     await this.caseRepo.appendEvent(aggregate.case.id, "CASE_EXPIRED", {});
+    await this.recordExpirationTrace(result.case, true);
     this.logger.info(
       { caseId: aggregate.case.id, workflowType: aggregate.case.workflowType },
       "caso vencido por inactividad (expiracion perezosa)",
@@ -91,6 +131,7 @@ export class ExpirationService {
         expiresAt: null,
       });
       await this.caseRepo.appendEvent(aggregate.case.id, "CASE_EXPIRED", {});
+      await this.recordExpirationTrace(result.case, false);
       this.logger.info(
         { caseId: aggregate.case.id, workflowType: aggregate.case.workflowType },
         "caso vencido por inactividad",

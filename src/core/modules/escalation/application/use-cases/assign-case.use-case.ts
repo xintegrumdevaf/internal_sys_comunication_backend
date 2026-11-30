@@ -168,9 +168,17 @@ export class AssignCaseUseCase {
     });
 
     if (this.deps.messageRepo) {
+      const previousAgent =
+        aggregate.case.assignedAgentId && aggregate.case.assignedAgentId !== target.id
+          ? await this.deps.agentRepo.findById(aggregate.case.assignedAgentId)
+          : null;
+      const targetDept = departmentId ? await this.deps.departmentRepo.findById(departmentId) : null;
+      const deptSuffix = targetDept ? ` (${targetDept.name})` : "";
       const systemText = input.reassign
-        ? `Caso reasignado a ${target.name} por ${actor.name}.`
-        : `Caso asignado a ${target.name} por ${actor.name}.`;
+        ? previousAgent
+          ? `🔄 Caso reasignado de ${previousAgent.name} a ${target.name}${deptSuffix} por ${actor.name}.`
+          : `🔄 Caso reasignado a ${target.name}${deptSuffix} por ${actor.name}.`
+        : `👤 Caso asignado a ${target.name}${deptSuffix} por ${actor.name}.`;
       const sysMsg = await this.deps.messageRepo.insertOutbound({
         conversationId: aggregate.case.conversationId,
         author: "system",

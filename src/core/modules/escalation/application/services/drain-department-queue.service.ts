@@ -4,6 +4,7 @@ import type { AgentRepositoryPort } from "../../../departments/application/ports
 import type { DepartmentRepositoryPort } from "../../../departments/application/ports/department.repository.port";
 import type { CaseRepositoryPort } from "../../../cases/application/ports/case.repository.port";
 import type { ConversationRepositoryPort } from "../../../conversations/application/ports/conversation.repository.port";
+import type { MessageRepositoryPort } from "../../../conversations/application/ports/message.repository.port";
 import type { AuditRepositoryPort } from "../../../audit/application/ports/audit.repository.port";
 import type { EscalationRepositoryPort } from "../ports/escalation.repository.port";
 import type { RealtimeBroadcaster } from "../../../realtime/application/realtime-broadcaster";
@@ -14,6 +15,7 @@ export type DrainDepartmentQueueDeps = {
   caseRepo: CaseRepositoryPort;
   escalationRepo: EscalationRepositoryPort;
   conversationRepo: ConversationRepositoryPort;
+  messageRepo?: MessageRepositoryPort;
   auditRepo?: AuditRepositoryPort;
   broadcaster?: Pick<RealtimeBroadcaster, "isUserConnected" | "publish">;
   logger: Logger;
@@ -198,6 +200,22 @@ export class DrainDepartmentQueueService {
         via: "auto_assign",
         reason: "queue_drain",
       });
+
+      if (this.deps.messageRepo) {
+        const sysMsg = await this.deps.messageRepo.insertOutbound({
+          conversationId: aggregate.case.conversationId,
+          author: "system",
+          body: `🤖 Caso asignado automáticamente desde la cola de ${department.name} a ${chosenAgent.name} al liberarse un cupo.`,
+          caseId: escalation.caseId,
+          status: "sent",
+        });
+        this.deps.broadcaster?.publish({
+          type: "MESSAGE_SENT",
+          conversationId: aggregate.case.conversationId,
+          messageId: sysMsg.id,
+          author: "system",
+        });
+      }
 
       await this.deps.auditRepo?.record({
         action: "CASE_AUTO_ASSIGNED",

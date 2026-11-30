@@ -54,6 +54,8 @@ const REASON_LABELS: Record<string, string> = {
   HUMAN_ASSIGNED: "Caso asignado a asesor",
   HUMAN_TAKEOVER: "Asesor tomó control manual",
   MANUAL_DISABLE: "Automatización pausada manualmente",
+  returned_to_ai: "Caso devuelto al asistente IA",
+  ai_resolved: "Resuelto automáticamente por el asistente IA",
   resolved: "Caso resuelto",
   no_response: "Sin respuesta del cliente",
   duplicate: "Caso duplicado",
@@ -363,14 +365,55 @@ export function humanizeAuditEvent(
       case "CASE_ASSIGNED":
       case "CASE_REASSIGNED": {
         const target = assignedAgentName ?? "un asesor";
+        const prevAgId = asUuid(meta.previousAgentId);
+        const prevAgName = prevAgId ? ctx.agents[prevAgId]?.name : null;
+        const fromPart = prevAgName && event.action === "CASE_REASSIGNED" ? ` desde ${prevAgName}` : "";
         const why = reasonLabel ? ` por ${reasonLabel.toLowerCase()}` : "";
-        summary = `${actorLabel} asignó ${caseSubject} a ${target}${areaSuffix}${why}.`;
+        const verb = event.action === "CASE_REASSIGNED" ? "reasignó" : "asignó";
+        summary = `${actorLabel} ${verb} ${caseSubject}${fromPart} a ${target}${areaSuffix}${why}.`;
         break;
       }
       case "CASE_AUTO_ASSIGNED": {
         const target = assignedAgentName ?? "un asesor disponible";
-        const why = reasonLabel ? ` (${reasonLabel.toLowerCase()})` : "";
-        summary = `El sistema asignó automáticamente ${caseSubject} a ${target}${areaSuffix}${why}.`;
+        const viaQueue = meta.via === "queue_drain" ? " desde la cola al liberarse un cupo" : "";
+        const why = reasonLabel && meta.via !== "queue_drain" ? ` (${reasonLabel.toLowerCase()})` : "";
+        summary = `El sistema asignó automáticamente ${caseSubject} a ${target}${areaSuffix}${viaQueue}${why}.`;
+        break;
+      }
+      case "CASE_QUEUE_OVERFLOW": {
+        const fromPart = prevDeptName ? ` desde ${prevDeptName}` : "";
+        const toPart = targetDeptName ? ` hacia ${targetDeptName}` : "";
+        const agentPart = assignedAgentName ? ` (asignado a ${assignedAgentName})` : "";
+        const waitPart = asNumber(meta.waitMinutes) !== null ? ` tras ${meta.waitMinutes} min sin asesores conectados` : "";
+        summary = `El sistema desbordó automáticamente ${caseSubject}${fromPart}${toPart}${agentPart}${waitPart}.`;
+        break;
+      }
+      case "CASE_COMPLETED_BY_AI": {
+        summary = `El asistente IA resolvió y cerró automáticamente ${caseSubject}${areaSuffix}.`;
+        break;
+      }
+      case "CASE_EXPIRED": {
+        summary = `El sistema cerró automáticamente ${caseSubject}${areaSuffix} por expiración tras inactividad.`;
+        break;
+      }
+      case "CASE_SCHEDULED": {
+        const tag = asNonEmptyString(meta.scheduleTag);
+        const tagPart = tag ? ` (${tag})` : "";
+        summary = `${actorLabel} puso en espera ${caseSubject}${tagPart}${areaSuffix}.`;
+        break;
+      }
+      case "CONVERSATION_CLOSED": {
+        const who = customerLabel ? ` con ${customerLabel}` : "";
+        summary = `${actorLabel} cerró la conversación${who}${areaSuffix}.`;
+        break;
+      }
+      case "AUTOMATION_ENABLED": {
+        summary = `${actorLabel} devolvió ${caseSubject} al asistente IA${areaSuffix}.`;
+        break;
+      }
+      case "AUTOMATION_DISABLED": {
+        const why = reasonLabel ? ` (${reasonLabel})` : "";
+        summary = `${actorLabel} pausó el asistente IA en ${caseSubject}${areaSuffix}${why}.`;
         break;
       }
       case "CASE_TRANSFERRED": {

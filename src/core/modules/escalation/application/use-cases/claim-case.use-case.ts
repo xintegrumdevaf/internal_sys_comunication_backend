@@ -6,6 +6,7 @@ import type { AgentRepositoryPort } from "../../../departments/application/ports
 import type { DepartmentRepositoryPort } from "../../../departments/application/ports/department.repository.port";
 import type { EscalationRepositoryPort } from "../ports/escalation.repository.port";
 import type { ConversationRepositoryPort } from "../../../conversations/application/ports/conversation.repository.port";
+import type { MessageRepositoryPort } from "../../../conversations/application/ports/message.repository.port";
 import type { RealtimeBroadcaster } from "../../../realtime/application/realtime-broadcaster";
 import { assertCanWriteCase, resolveActingAgent } from "./agent-case-auth";
 import { isGeneralDepartment } from "../../../departments/application/services/general-department.helper";
@@ -18,6 +19,7 @@ export type ClaimCaseDeps = {
   auditRepo: AuditRepositoryPort;
   logger: Logger;
   conversationRepo?: ConversationRepositoryPort;
+  messageRepo?: MessageRepositoryPort;
   broadcaster?: RealtimeBroadcaster;
 };
 
@@ -124,12 +126,43 @@ export class ClaimCaseUseCase {
       agentUserId: agent.id,
       via: "claim",
     });
+
+    const dept = targetDepartmentId
+      ? await this.deps.departmentRepo.findById(targetDepartmentId)
+      : null;
+
+    if (this.deps.messageRepo) {
+      const deptSuffix = dept ? ` en el área ${dept.name}` : "";
+      const sysMsg = await this.deps.messageRepo.insertOutbound({
+        conversationId: aggregate.case.conversationId,
+        author: "system",
+        body: `👤 ${agent.name} reclamó y tomó atención del caso${deptSuffix}.`,
+        caseId: aggregate.case.id,
+        agentId: agent.id,
+        status: "sent",
+      });
+      this.deps.broadcaster?.publish({
+        type: "MESSAGE_SENT",
+        conversationId: aggregate.case.conversationId,
+        messageId: sysMsg.id,
+        author: "system",
+      });
+    }
+
     await this.deps.auditRepo.record({
       action: "CASE_CLAIMED",
+      category: "operational",
       resourceType: "case",
       resourceId: aggregate.case.id,
       actorId: agent.id,
-      metadata: {},
+      departmentId: targetDepartmentId,
+      metadata: {
+        assignedAgentId: agent.id,
+        assignedAgentName: agent.name,
+        departmentId: targetDepartmentId,
+        departmentName: dept?.name ?? null,
+        reason: "HUMAN_CLAIMED",
+      },
     });
     this.deps.logger.info({ caseId: aggregate.case.id, agentId: agent.id }, "caso reclamado");
   }

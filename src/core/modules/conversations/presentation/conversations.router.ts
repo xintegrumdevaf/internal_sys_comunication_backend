@@ -18,6 +18,7 @@ import type { CaseRepositoryPort } from "../../cases/application/ports/case.repo
 import type { RealtimeBroadcaster } from "../../realtime/application/realtime-broadcaster";
 import type { SystemSettingsService } from "../../settings/application/services/system-settings.service";
 import type { MessageTemplateRepositoryPort } from "../../message-templates/application/ports/message-template.repository.port";
+import type { AuditRepositoryPort } from "../../audit/application/ports/audit.repository.port";
 import {
   clearMediaMemoryCache,
   maybeParseMultipart,
@@ -42,6 +43,7 @@ export type ConversationsRouterDeps = {
   whatsappSender?: WhatsAppSenderPort;
   templateRepo?: MessageTemplateRepositoryPort;
   mediaStorage?: MediaStoragePort;
+  auditRepo?: AuditRepositoryPort;
 };
 
 
@@ -384,7 +386,7 @@ export function createConversationsRouter(deps: ConversationsRouterDeps): Router
 
   router.post("/api/conversations/:id/close", async (req, res, next) => {
     try {
-      requireAuth(req);
+      const actor = requireAuth(req);
       if (!deps.conversationRepo) {
         throw businessError("No se puede cerrar la conversación en este momento");
       }
@@ -404,6 +406,33 @@ export function createConversationsRouter(deps: ConversationsRouterDeps): Router
         );
       }
       await deps.conversationRepo.setStatus(conversation.id, "closed");
+      if (deps.messageRepo) {
+        const sysMsg = await deps.messageRepo.insertOutbound({
+          conversationId: conversation.id,
+          author: "system",
+          body: `🔒 Conversación cerrada por ${actor.name}.`,
+          agentId: actor.id,
+          status: "sent",
+        });
+        deps.broadcaster?.publish({
+          type: "MESSAGE_SENT",
+          conversationId: conversation.id,
+          messageId: sysMsg.id,
+          author: "system",
+        });
+      }
+      await deps.auditRepo?.record({
+        action: "CONVERSATION_CLOSED",
+        category: "operational",
+        resourceType: "conversation",
+        resourceId: conversation.id,
+        actorId: actor.id,
+        departmentId: actor.primaryDepartmentId ?? null,
+        metadata: {
+          customerPhone: conversation.waPhone,
+          customerName: conversation.waProfileName ?? null,
+        },
+      });
       const updated = await deps.conversationRepo.findById(conversation.id);
       res.json({ data: updated ?? { ...conversation, status: "closed" } });
     } catch (error) {

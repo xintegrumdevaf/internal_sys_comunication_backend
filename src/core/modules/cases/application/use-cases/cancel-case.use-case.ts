@@ -3,6 +3,9 @@ import type { Logger } from "../../../../../shared/logging/logger";
 import { ACTIVATABLE_CASE_STATUSES, type Case, type CaseStatus } from "../../domain/case.entity";
 import type { CaseRepositoryPort } from "../ports/case.repository.port";
 import type { ConversationRepositoryPort } from "../../../conversations/application/ports/conversation.repository.port";
+import type { MessageRepositoryPort } from "../../../conversations/application/ports/message.repository.port";
+import type { AuditRepositoryPort } from "../../../audit/application/ports/audit.repository.port";
+import type { RealtimeBroadcaster } from "../../../realtime/application/realtime-broadcaster";
 import type { EnqueueQualityReviewService } from "../../../quality/application/services/enqueue-quality-review.service";
 import type { DrainDepartmentQueueService } from "../../../escalation/application/services/drain-department-queue.service";
 
@@ -11,6 +14,9 @@ const CANCELLABLE_STATUSES: CaseStatus[] = ["NEW", "ACTIVE", "PAUSED", "WAITING_
 export type CancelCaseDeps = {
   caseRepo: CaseRepositoryPort;
   conversationRepo: ConversationRepositoryPort;
+  auditRepo?: AuditRepositoryPort;
+  messageRepo?: MessageRepositoryPort;
+  broadcaster?: RealtimeBroadcaster;
   logger: Logger;
   enqueueQualityReview?: EnqueueQualityReviewService;
   drainQueue?: DrainDepartmentQueueService;
@@ -45,6 +51,38 @@ export class CancelCaseUseCase {
     if (wasActivatable) {
       await this.deps.conversationRepo.setActiveCaseId(aggregate.case.conversationId, null);
     }
+
+    if (this.deps.messageRepo) {
+      const reasonText = input.reason?.trim() ? ` Motivo: ${input.reason.trim()}` : "";
+      const sysMsg = await this.deps.messageRepo.insertOutbound({
+        conversationId: aggregate.case.conversationId,
+        author: "system",
+        body: `🚫 Caso cancelado.${reasonText}`,
+        caseId: aggregate.case.id,
+        status: "sent",
+      });
+      this.deps.broadcaster?.publish({
+        type: "MESSAGE_SENT",
+        conversationId: aggregate.case.conversationId,
+        messageId: sysMsg.id,
+        author: "system",
+      });
+    }
+
+    await this.deps.auditRepo?.record({
+      action: "CASE_CANCELLED",
+      category: "operational",
+      resourceType: "case",
+      resourceId: aggregate.case.id,
+      actorType: "system",
+      actorId: null,
+      departmentId: aggregate.case.departmentId,
+      metadata: {
+        reason: input.reason,
+        previousStatus: aggregate.case.status,
+        departmentId: aggregate.case.departmentId,
+      },
+    });
 
     if (this.deps.enqueueQualityReview) {
       void this.deps.enqueueQualityReview.tryAutoEnqueue(result.case).catch((err) => {

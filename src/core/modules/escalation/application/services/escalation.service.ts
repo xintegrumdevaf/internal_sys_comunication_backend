@@ -5,6 +5,7 @@ import { emptyContextFor, type CaseContext } from "../../../cases/domain/context
 import type { CaseRepositoryPort } from "../../../cases/application/ports/case.repository.port";
 import type { WorkflowExecutionRepositoryPort } from "../../../cases/application/ports/workflow-execution.repository.port";
 import type { ConversationRepositoryPort } from "../../../conversations/application/ports/conversation.repository.port";
+import type { MessageRepositoryPort } from "../../../conversations/application/ports/message.repository.port";
 import type { DepartmentRepositoryPort } from "../../../departments/application/ports/department.repository.port";
 import type { AuditRepositoryPort } from "../../../audit/application/ports/audit.repository.port";
 import type { Escalation } from "../../domain/escalation.entity";
@@ -32,6 +33,7 @@ export type EscalationServiceDeps = {
    */
   autoAssign?: AutoAssignAgentService;
   auditRepo?: AuditRepositoryPort;
+  messageRepo?: MessageRepositoryPort;
 };
 
 /**
@@ -369,16 +371,50 @@ export class EscalationService {
       conversationId: caseEntity.conversationId,
     });
 
+    const dept = await this.deps.departmentRepo.findById(departmentId);
+    const deptLabel = dept?.name ?? "el área correspondiente";
+
     await this.deps.caseRepo.appendEvent(caseEntity.id, "HUMAN_ASSIGNED", {
       agentUserId: agent.id,
       via: "auto_assign",
     });
+
+    if (this.deps.messageRepo) {
+      const reasonSuffix =
+        preservedReason && preservedReason !== "AUTO_ASSIGNED"
+          ? ` (motivo: ${preservedReason})`
+          : "";
+      const sysMsg = await this.deps.messageRepo.insertOutbound({
+        conversationId: caseEntity.conversationId,
+        author: "system",
+        body: `🤖 Caso asignado automáticamente a ${agent.name} (${deptLabel}) por disponibilidad en turno${reasonSuffix}.`,
+        caseId: caseEntity.id,
+        status: "sent",
+      });
+      this.deps.broadcaster?.publish({
+        type: "MESSAGE_SENT",
+        conversationId: caseEntity.conversationId,
+        messageId: sysMsg.id,
+        author: "system",
+      });
+    }
+
     await this.deps.auditRepo?.record({
       action: "CASE_AUTO_ASSIGNED",
+      category: "operational",
       resourceType: "case",
       resourceId: caseEntity.id,
+      actorType: "system",
       actorId: null, // sistema, no un agente humano (docs/spec/06_BACKEND_GAPS.md §2)
-      metadata: { assignedAgentId: agent.id, departmentId },
+      departmentId,
+      metadata: {
+        assignedAgentId: agent.id,
+        assignedAgentName: agent.name,
+        departmentId,
+        departmentName: dept?.name ?? null,
+        reason: preservedReason !== "AUTO_ASSIGNED" ? preservedReason : "auto_assign",
+        via: "auto_assign",
+      },
     });
     this.deps.broadcaster?.publish({
       type: "HUMAN_ASSIGNED",

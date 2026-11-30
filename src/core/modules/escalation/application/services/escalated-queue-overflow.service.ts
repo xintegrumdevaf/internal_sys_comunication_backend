@@ -365,14 +365,21 @@ export class EscalatedQueueOverflowService {
 
     await this.deps.auditRepo?.record({
       action: "CASE_QUEUE_OVERFLOW",
+      category: "operational",
       resourceType: "case",
       resourceId: input.escalation.caseId,
+      actorType: "system",
       actorId: null,
+      departmentId: input.targetDeptId,
       metadata: {
         overflowMode: input.overflowMode,
+        reason: input.overflowMode === "manager_fallback" ? "overflow_manager" : "overflow_fallback",
         fromDepartmentId: input.sourceDeptId,
+        fromDepartmentName: input.sourceName,
         toDepartmentId: input.targetDeptId,
+        toDepartmentName: input.targetDeptName,
         assignedAgentId: input.assignedAgent?.id ?? null,
+        assignedAgentName: input.assignedAgent?.name ?? null,
         waitMinutes: input.waitMinutes,
       },
     });

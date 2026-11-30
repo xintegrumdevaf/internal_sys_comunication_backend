@@ -7,6 +7,8 @@ import type { DepartmentRepositoryPort } from "../../../departments/application/
 import type { AutomationState } from "../../../cases/domain/automation-state.entity";
 import type { CaseStatus } from "../../../cases/domain/case.entity";
 import type { ConversationRepositoryPort } from "../../../conversations/application/ports/conversation.repository.port";
+import type { MessageRepositoryPort } from "../../../conversations/application/ports/message.repository.port";
+import type { RealtimeBroadcaster } from "../../../realtime/application/realtime-broadcaster";
 import type { DrainDepartmentQueueService } from "../services/drain-department-queue.service";
 import { assertCanWriteCase, resolveActingAgent } from "./agent-case-auth";
 
@@ -15,6 +17,8 @@ export type AutomationToggleDeps = {
   agentRepo: AgentRepositoryPort;
   departmentRepo: DepartmentRepositoryPort;
   conversationRepo?: ConversationRepositoryPort;
+  messageRepo?: MessageRepositoryPort;
+  broadcaster?: RealtimeBroadcaster;
   auditRepo: AuditRepositoryPort;
   drainQueue?: DrainDepartmentQueueService;
   logger: Logger;
@@ -49,10 +53,12 @@ export class DisableAutomationUseCase {
     });
     await this.deps.auditRepo.record({
       action: "AUTOMATION_DISABLED",
+      category: "operational",
       resourceType: "case",
       resourceId: aggregate.case.id,
       actorId: agent.id,
-      metadata: { reason: input.reason },
+      departmentId: aggregate.case.departmentId,
+      metadata: { reason: input.reason, departmentId: aggregate.case.departmentId },
     });
     this.deps.logger.info({ caseId: aggregate.case.id }, "automatizacion deshabilitada");
     return state;
@@ -125,12 +131,32 @@ export class ReactivateAutomationUseCase {
     }
 
     await this.deps.caseRepo.appendEvent(aggregate.case.id, "AUTOMATION_ENABLED", {});
+
+    if (this.deps.messageRepo) {
+      const sysMsg = await this.deps.messageRepo.insertOutbound({
+        conversationId: aggregate.case.conversationId,
+        author: "system",
+        body: `🤖 ${agent.name} devolvió el caso al asistente IA.`,
+        caseId: aggregate.case.id,
+        agentId: agent.id,
+        status: "sent",
+      });
+      this.deps.broadcaster?.publish({
+        type: "MESSAGE_SENT",
+        conversationId: aggregate.case.conversationId,
+        messageId: sysMsg.id,
+        author: "system",
+      });
+    }
+
     await this.deps.auditRepo.record({
       action: "AUTOMATION_ENABLED",
+      category: "operational",
       resourceType: "case",
       resourceId: aggregate.case.id,
       actorId: agent.id,
-      metadata: {},
+      departmentId: aggregate.case.departmentId,
+      metadata: { departmentId: aggregate.case.departmentId, reason: "returned_to_ai" },
     });
     this.deps.logger.info(
       { caseId: aggregate.case.id, currentState: stateBefore },

@@ -11,6 +11,9 @@ import type { CaseRepositoryPort } from "../ports/case.repository.port";
 import type { WorkflowExecutionRepositoryPort } from "../ports/workflow-execution.repository.port";
 import type { N8nGatewayPort } from "../ports/n8n-gateway.port";
 import type { ConversationRepositoryPort } from "../../../conversations/application/ports/conversation.repository.port";
+import type { MessageRepositoryPort } from "../../../conversations/application/ports/message.repository.port";
+import type { AuditRepositoryPort } from "../../../audit/application/ports/audit.repository.port";
+import type { RealtimeBroadcaster } from "../../../realtime/application/realtime-broadcaster";
 import type { ConversationIdentityPort } from "../../../customers/application/ports/conversation-identity.port";
 import type { EscalationService } from "../../../escalation/application/services/escalation.service";
 import type { WorkflowStepOutcome } from "../engine/workflow-definition";
@@ -35,6 +38,9 @@ export type AdvanceCaseDeps = {
   identity?: ConversationIdentityPort;
   escalationService?: EscalationService;
   departmentResolver?: DepartmentResolverService;
+  auditRepo?: AuditRepositoryPort;
+  messageRepo?: MessageRepositoryPort;
+  broadcaster?: RealtimeBroadcaster;
 };
 
 export type AdvanceCaseInput = {
@@ -333,6 +339,39 @@ export class AdvanceCaseUseCase {
       });
       await caseRepo.appendEvent(aggregate.case.id, "CASE_COMPLETED", {});
       await conversationRepo.setActiveCaseId(aggregate.case.conversationId, null);
+
+      if (this.deps.messageRepo) {
+        const sysMsg = await this.deps.messageRepo.insertOutbound({
+          conversationId: aggregate.case.conversationId,
+          author: "system",
+          body: "✅ Caso resuelto automáticamente por el asistente IA.",
+          caseId: aggregate.case.id,
+          status: "sent",
+        });
+        this.deps.broadcaster?.publish({
+          type: "MESSAGE_SENT",
+          conversationId: aggregate.case.conversationId,
+          messageId: sysMsg.id,
+          author: "system",
+        });
+      }
+
+      await this.deps.auditRepo?.record({
+        action: "CASE_COMPLETED_BY_AI",
+        category: "operational",
+        resourceType: "case",
+        resourceId: aggregate.case.id,
+        actorType: "system",
+        actorId: null,
+        departmentId: aggregate.case.departmentId,
+        metadata: {
+          workflowType: aggregate.case.workflowType,
+          currentState,
+          departmentId: aggregate.case.departmentId,
+          reason: "ai_resolved",
+        },
+      });
+
       log.info({ status: "COMPLETED" }, "caso completado");
       return { case: result.case, outcome };
     }
