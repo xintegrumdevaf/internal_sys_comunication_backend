@@ -449,8 +449,15 @@ export class GeminiAdapter implements AIProviderPort {
 
       if (!response.ok) {
         const body = await response.text().catch(() => "");
-        this.logger.warn({ status: response.status, body: body.slice(0, 300) }, "Gemini rechazo la llamada");
-        throw new DomainError("AI_ERROR", `Gemini HTTP ${response.status}`, { retryable: true });
+        const isBillingOrAuthError =
+          response.status === 401 || response.status === 402 || response.status === 403;
+        this.logger.warn(
+          { status: response.status, body: body.slice(0, 300), isBillingOrAuthError },
+          "Gemini rechazo la llamada",
+        );
+        throw new DomainError("AI_ERROR", `Gemini HTTP ${response.status}`, {
+          retryable: !isBillingOrAuthError,
+        });
       }
 
       interface GeminiResponse {

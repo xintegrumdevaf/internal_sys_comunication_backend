@@ -31,6 +31,7 @@ export const INTENT_CATALOG = [
   { intent: "billing.balance",       workflowType: "BILLING_BALANCE",  description: "quiere saber cuánto debe / su saldo" },
   { intent: "billing.payment_methods",workflowType: "BILLING_BALANCE", description: "consulta sobre números de cuenta, formas de pago o dónde/cómo pagar o transferir" },
   { intent: "billing.record_payment",workflowType: "BILLING_BALANCE",  description: "envía o menciona un comprobante de pago" },
+  { intent: "billing.plan_change",   workflowType: null,               description: "solicitud de cancelar/quitar servicios adicionales (TV/televisión), bajar de plan o modificar condiciones/tarifa del contrato (escala a Facturación)" },
   { intent: "sales.packages",        workflowType: "SALES_PACKAGES",   description: "pregunta por planes/paquetes/precios/velocidades" },
   { intent: "sales.upgrade",         workflowType: "SALES_PACKAGES",   description: "quiere cambiar/mejorar su plan actual" },
   { intent: "general.inquiry",       workflowType: "GENERAL_INQUIRY",  description: "pregunta general de la empresa que no encaja arriba" },

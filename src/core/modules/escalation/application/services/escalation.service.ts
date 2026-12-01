@@ -63,6 +63,31 @@ export class EscalationService {
       throw notFound(`Caso ${input.caseId} no encontrado`);
     }
     if (existing) {
+      const autoState = await this.deps.caseRepo.getAutomationState(aggregate.case.id);
+      if (autoState?.enabled !== false) {
+        await this.deps.caseRepo.setAutomationEnabled(aggregate.case.id, false, {
+          reason: input.reason,
+        });
+      }
+      if (
+        existing.status !== "PENDING" &&
+        aggregate.case.status === "ESCALATED" &&
+        !aggregate.case.assignedAgentId
+      ) {
+        const department = aggregate.case.departmentId
+          ? await this.deps.departmentRepo.findById(aggregate.case.departmentId)
+          : await resolveGeneralDepartment(this.deps.departmentRepo);
+        const reopened = await this.deps.escalationRepo.updateAssignment(existing.id, {
+          assignedAgentId: null,
+          status: "PENDING",
+          departmentId: aggregate.case.departmentId ?? department?.id ?? null,
+        });
+        if (department) {
+          const autoAssigned = await this.tryAutoAssign(aggregate.case, reopened, department.id);
+          if (autoAssigned) return autoAssigned;
+        }
+        return { escalation: reopened, caseEntity: aggregate.case };
+      }
       return { escalation: existing, caseEntity: aggregate.case };
     }
 
@@ -98,16 +123,25 @@ export class EscalationService {
     }
 
     const existing = await escalationRepo.findByCaseId(input.caseId);
-    if (existing) {
+    const alreadyInHumanFlow =
+      aggregate.case.status === "ESCALATED" || aggregate.case.status === "HUMAN_ACTIVE";
+    if (existing && alreadyInHumanFlow) {
+      const autoState = await caseRepo.getAutomationState(aggregate.case.id);
+      if (autoState?.enabled !== false) {
+        await caseRepo.setAutomationEnabled(aggregate.case.id, false, { reason: input.reason });
+      }
+      const department = aggregate.case.departmentId
+        ? await this.deps.departmentRepo.findById(aggregate.case.departmentId)
+        : null;
       return {
         case: aggregate.case,
         escalation: existing,
-        customerMessage: businessReplyForReason(input.reason),
+        customerMessage: businessReplyForReason(input.reason, department?.slug ?? null),
       };
     }
 
     let caseEntity = aggregate.case;
-    if (caseEntity.status !== "ESCALATED" && caseEntity.status !== "HUMAN_ACTIVE") {
+    if (!alreadyInHumanFlow) {
       const transitioned = await caseRepo.applyTransition({
         caseId: aggregate.case.id,
         expectedCaseVersion: aggregate.case.version,
@@ -146,6 +180,36 @@ export class EscalationService {
       customerPhone: conv?.waPhone ?? null,
       reason: input.reason ?? null,
     });
+
+    if (existing) {
+      const effectiveDepartment =
+        department ?? (await resolveGeneralDepartment(this.deps.departmentRepo));
+      const effectiveDepartmentId = caseEntity.departmentId ?? effectiveDepartment?.id ?? null;
+      const reopened = await escalationRepo.updateAssignment(existing.id, {
+        assignedAgentId: null,
+        status: "PENDING",
+        departmentId: effectiveDepartmentId,
+      });
+      if (effectiveDepartment) {
+        const autoAssigned = await this.tryAutoAssign(caseEntity, reopened, effectiveDepartment.id);
+        if (autoAssigned) {
+          log.warn(
+            { escalationId: autoAssigned.escalation.id, reason: input.reason },
+            "caso reactivado vuelto a escalar y auto-asignado",
+          );
+          return {
+            case: autoAssigned.caseEntity,
+            escalation: autoAssigned.escalation,
+            customerMessage,
+          };
+        }
+      }
+      log.warn(
+        { escalationId: reopened.id, reason: input.reason },
+        "caso reactivado vuelto a escalar en cola pendiente",
+      );
+      return { case: caseEntity, escalation: reopened, customerMessage };
+    }
 
     const persisted = await this.persistEscalation(caseEntity, input.reason, input.priority ?? "normal");
     log.warn(

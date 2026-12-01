@@ -1,6 +1,6 @@
 import { notFound } from "../../../../../shared/errors/domain-errors";
 import type { Logger } from "../../../../../shared/logging/logger";
-import type { Case } from "../../domain/case.entity";
+import { TERMINAL_CASE_STATUSES, type Case } from "../../domain/case.entity";
 import {
   bumpWaitingAttempts,
   clearWaitingMeta,
@@ -339,6 +339,23 @@ export class AdvanceCaseUseCase {
       });
       await caseRepo.appendEvent(aggregate.case.id, "CASE_COMPLETED", {});
       await conversationRepo.setActiveCaseId(aggregate.case.conversationId, null);
+
+      const siblingCases =
+        typeof caseRepo.listByConversation === "function"
+          ? await caseRepo.listByConversation(aggregate.case.conversationId)
+          : [];
+      const hasOtherOpenCase = siblingCases.some(
+        (c) =>
+          c.id !== aggregate.case.id &&
+          !TERMINAL_CASE_STATUSES.includes(c.status) &&
+          c.status !== "PAUSED",
+      );
+      if (!hasOtherOpenCase) {
+        await conversationRepo.setStatus(aggregate.case.conversationId, "resolved");
+        if (typeof conversationRepo.resetUnreadCount === "function") {
+          await conversationRepo.resetUnreadCount(aggregate.case.conversationId);
+        }
+      }
 
       if (this.deps.messageRepo) {
         const sysMsg = await this.deps.messageRepo.insertOutbound({

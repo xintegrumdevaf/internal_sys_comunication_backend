@@ -127,6 +127,23 @@ export class ConversationRepositoryFake implements ConversationRepositoryPort {
     }
   }
 
+  async listStaleOpenWithoutCase(input: {
+    cutoff: Date;
+    maxAgeCutoff: Date;
+    limit?: number;
+  }): Promise<Conversation[]> {
+    const results = [...this.conversations.values()]
+      .filter(
+        (c) =>
+          c.status === "open" &&
+          c.activeCaseId === null &&
+          c.lastActivityAt.getTime() <= input.cutoff.getTime() &&
+          c.lastActivityAt.getTime() >= input.maxAgeCutoff.getTime(),
+      )
+      .sort((a, b) => a.lastActivityAt.getTime() - b.lastActivityAt.getTime());
+    return results.slice(0, input.limit ?? 30);
+  }
+
   async search(query: string, options?: { limit?: number }): Promise<ConversationSearchMatch[]> {
     const q = query.toLowerCase();
     const matches: ConversationSearchMatch[] = [];

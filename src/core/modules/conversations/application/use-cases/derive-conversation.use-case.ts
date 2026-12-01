@@ -19,9 +19,9 @@ const OPEN_CASE_STATUSES = new Set<CaseStatus>([
 ]);
 
 /**
- * Deriva una conversación que el asistente no convirtió en caso
- * (por ejemplo, un comprobante de pago que no identificó).
- * Abre un caso en el área elegida y lo deja en la cola de ese departamento.
+ * Deriva una conversación sin caso abierto —incluyendo conversaciones ya resueltas
+ * o cerradas que requieren reapertura— creando un caso nuevo en el área elegida
+ * (con auto-asignación si hay asesores disponibles en turno o en su cola).
  */
 export class DeriveConversationUseCase {
   constructor(
@@ -42,12 +42,12 @@ export class DeriveConversationUseCase {
     agentUserId: string;
     toDepartmentId: string;
     reason?: string;
-  }): Promise<{ caseId: string; departmentId: string; departmentName: string }> {
+  }): Promise<{ caseId: string; departmentId: string; departmentName: string; reopened: boolean }> {
     const conversation = await this.deps.conversationRepo.findById(input.conversationId);
     if (!conversation) throw notFound(`Conversacion ${input.conversationId} no encontrada`);
-    if (conversation.status === "resolved" || conversation.status === "closed") {
-      throw businessError("La conversación ya está cerrada");
-    }
+
+    const wasClosedOrResolved =
+      conversation.status === "resolved" || conversation.status === "closed";
 
     const cases = await this.deps.caseRepo.listByConversation(conversation.id);
     const openCase = cases.find((item) => OPEN_CASE_STATUSES.has(item.status));
@@ -58,12 +58,23 @@ export class DeriveConversationUseCase {
     const department = await this.deps.departmentRepo.findById(input.toDepartmentId);
     if (!department) throw notFound("Departamento no encontrado");
 
-    const reason = input.reason?.trim() || "Caso real no identificado por el asistente";
+    const workflowType = inferWorkflowTypeForDepartment(department.slug, department.name);
+    const reason =
+      input.reason?.trim() ||
+      (wasClosedOrResolved
+        ? "Conversación reabierta y derivada manualmente"
+        : "Caso real no identificado por el asistente");
+
+    if (conversation.status !== "open") {
+      await this.deps.conversationRepo.setStatus(conversation.id, "open");
+    }
+
     const created = await this.deps.escalationService.sendToTriage({
       conversationId: conversation.id,
       reason,
-      correlationId: `manual-derive-${conversation.id}`,
+      correlationId: `manual-derive-${conversation.id}-${Date.now()}`,
       departmentId: department.id,
+      workflowType,
     });
 
     await this.deps.conversationRepo.setActiveCaseId(conversation.id, created.case.id);
@@ -75,10 +86,13 @@ export class DeriveConversationUseCase {
     }
 
     if (this.deps.messageRepo) {
+      const sysBody = wasClosedOrResolved
+        ? `🔄 Conversación reabierta y derivada al área ${department.name} por ${actorName}. Motivo: ${reason}`
+        : `Caso derivado al área ${department.name} por ${actorName}. Motivo: ${reason}`;
       const sysMessage = await this.deps.messageRepo.insertOutbound({
         conversationId: conversation.id,
         author: "system",
-        body: `Caso derivado al área ${department.name} por ${actorName}. Motivo: ${reason}`,
+        body: sysBody,
         caseId: created.case.id,
         agentId: input.agentUserId,
         status: "sent",
@@ -92,14 +106,34 @@ export class DeriveConversationUseCase {
     }
 
     this.deps.logger?.info(
-      { conversationId: conversation.id, caseId: created.case.id, departmentId: department.id },
-      "conversación derivada manualmente",
+      {
+        conversationId: conversation.id,
+        caseId: created.case.id,
+        departmentId: department.id,
+        reopened: wasClosedOrResolved,
+      },
+      wasClosedOrResolved
+        ? "conversación resuelta/cerrada reabierta y derivada manualmente"
+        : "conversación derivada manualmente",
     );
 
     return {
       caseId: created.case.id,
       departmentId: department.id,
       departmentName: department.name,
+      reopened: wasClosedOrResolved,
     };
   }
+}
+
+function inferWorkflowTypeForDepartment(slug: string, name: string): string {
+  const haystack = `${slug} ${name}`
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "");
+  if (/factur|cartera|cobro|pago|billing/.test(haystack)) return "BILLING_BALANCE";
+  if (/traslad|mudanza|domicilio/.test(haystack)) return "HOME_RELOCATION";
+  if (/soporte|tecnic|support|averia/.test(haystack)) return "SUPPORT_INTERNET";
+  if (/venta|comercial|sales/.test(haystack)) return "SALES";
+  return "GENERAL_INQUIRY";
 }
