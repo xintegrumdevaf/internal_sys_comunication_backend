@@ -77,7 +77,7 @@ Esta lógica vive en un `CaseArbitrationService` de la API — nunca en el promp
 | `VALIDATION_ERROR` | Formato de dato incorrecto | Re-preguntar |
 | `TIMEOUT` | n8n/herramienta no responde | Retry (idempotente) → agotado → `ESCALATE` |
 | `EXTERNAL_SERVICE_ERROR` | MikroTik/Excel caído | Retry limitado → `ESCALATE` |
-| `AI_ERROR` | LLM sin respuesta interpretable | Reintentar 1 vez → `UNCLEAR` o `ESCALATE` si el paso era crítico |
+| `AI_ERROR` | LLM sin respuesta interpretable o proveedor rechazado (`401`/`402`/`403`/`429`/caída) | Si es retryable, reintentar 1 vez; errores de facturación/credenciales (`401`/`402`/`403`) no reintentan → propagar `_aiError` y `ESCALATE` inmediato con motivo `AI_ERROR` (prioridad `high`), sin enviar `CLARIFY` ni disfrazarlo como `IA no entendió` |
 | `UNSUPPORTED` | Intención sin workflow definido | Responder que se deriva → `ESCALATE` al departamento por defecto |
 | `NOT_FOUND` | Recurso no encontrado | Tratar como `BUSINESS_ERROR` |
 
@@ -214,6 +214,8 @@ stateDiagram-v2
 - `RESPOND_DEBT_WITH_OPTIONS` (hasDebt=true): muestra el monto exacto (obligatorio, `06_AI_PROMPTS.md` §4) y **solo ahí** tiene sentido invitar a enviar el comprobante si ya pagó, o explicar formas de pago si no.
 - `RESPOND_PAYMENT_METHODS`: entrega de forma directa y clara las cuentas bancarias corrientes autorizadas (Banco Pichincha, Banco Guayaquil, Produbanco) para realizar el depósito o transferencia, sin forzar al cliente a ingresar su cédula, y dejándolo en espera del comprobante.
 - **Prohibición estricta de falsa confirmación de pago**: Si el cliente reporta haber pagado pero no envía imagen o documento de comprobante (`visualReceipt === false`), el sistema **nunca** afirma que el pago ha sido recibido ni que se está verificando. En su lugar, solicita amablemente la foto o comprobante para poder registrarlo.
+- **Validación humana obligatoria para comprobantes visuales (Opción A)**: Todo comprobante visual adjunto (imagen o documento, incluso cuando el OCR extrae cédula + monto + referencia completos) se deriva siempre a **Facturación/Cartera** (`PAYMENT_RECEIPT_ESCALATED`, `payment.status = "PENDING"`) sin ejecutar `RECORD_PAYMENT` automático y nunca puede ser interceptado por `CLOSING_ACKNOWLEDGMENT`.
+- **Cierre limpio de conversación al completar automáticamente por IA**: Cuando `AdvanceCaseUseCase` finaliza un caso en `COMPLETED` (p. ej. `RESPOND_NO_DEBT` o `RESPOND_DEBT_WITH_OPTIONS`) y no existe otro caso vivo en la conversación, además de limpiar `active_case_id = null`, actualiza `conversation.status = "resolved"` y reinicia `unreadCount = 0` para evitar conversaciones huérfanas en `ABIERTA` + `Sin caso activo`. Si el cliente vuelve a escribir una consulta real o comprobante, `reopenIfClosed` reabre la conversación automáticamente.
 
 Tres entradas posibles al mismo `workflow_type` (`billing.balance`, `billing.payment_methods`, `billing.record_payment`) son válidas y están en el catálogo de intents (`06_AI_PROMPTS.md` §2) — el motor decide el estado inicial según cuál disparó el caso.
 
