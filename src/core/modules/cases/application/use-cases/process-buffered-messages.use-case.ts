@@ -692,11 +692,6 @@ export class ProcessBufferedMessagesUseCase {
           "Cierre / agradecimiento / cortesía post-cierre interpretado: redactando despedida natural única",
         );
 
-        const lastAssistantOrAgentMessage = [...priorChronological]
-          .reverse()
-          .find((m) => m.direction === "outbound" && (m.author === "ai" || m.author === "agent"))
-          ?.body?.slice(0, 280);
-
         const thankYouReply = await this.deps.composeReply.execute({
           caseId: lastCompletedCase?.id ?? "none",
           workflowType: "GENERAL_INQUIRY",
@@ -704,12 +699,8 @@ export class ProcessBufferedMessagesUseCase {
             action: "CLOSING_ACKNOWLEDGMENT",
             status: "COMPLETED",
             result: {
-              priorWorkflowType: lastCompletedCase?.workflowType ?? null,
-              closeReason: previousCompletedCase?.closeReason ?? null,
-              resolutionNote: previousCompletedCase?.resolutionNote ?? null,
               serviceConfirmed: Boolean(interpretation.entities?.serviceConfirmed),
               customerSentSticker: messages.some((m) => m.type.toLowerCase() === "sticker"),
-              lastAssistantOrAgentMessage: lastAssistantOrAgentMessage ?? null,
             },
           },
           customerText: text,
@@ -1059,12 +1050,11 @@ export class ProcessBufferedMessagesUseCase {
 
         const farewellReply = await this.deps.composeReply.execute({
           caseId: decision.caseId,
-          workflowType: activeToClose?.case.workflowType ?? "GENERAL_INQUIRY",
+          workflowType: "GENERAL_INQUIRY",
           stepOutcome: {
             action: "CLOSING_ACKNOWLEDGMENT",
             status: "COMPLETED",
             result: {
-              priorWorkflowType: activeToClose?.case.workflowType ?? null,
               serviceConfirmed: Boolean(interpretation.entities?.serviceConfirmed),
             },
           },
