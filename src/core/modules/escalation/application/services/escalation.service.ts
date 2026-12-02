@@ -1,6 +1,6 @@
 import { notFound } from "../../../../../shared/errors/domain-errors";
 import type { Logger } from "../../../../../shared/logging/logger";
-import type { Case } from "../../../cases/domain/case.entity";
+import { TERMINAL_CASE_STATUSES, type Case } from "../../../cases/domain/case.entity";
 import { emptyContextFor, type CaseContext } from "../../../cases/domain/contexts/case-context";
 import type { CaseRepositoryPort } from "../../../cases/application/ports/case.repository.port";
 import type { WorkflowExecutionRepositoryPort } from "../../../cases/application/ports/workflow-execution.repository.port";
@@ -156,7 +156,11 @@ export class EscalationService {
     }
 
     await caseRepo.setAutomationEnabled(caseEntity.id, false, { reason: input.reason });
-    await conversationRepo.setActiveCaseId(caseEntity.conversationId, null);
+    if (caseEntity.assignedAgentId) {
+      await conversationRepo.setActiveCaseId(caseEntity.conversationId, caseEntity.id);
+    } else {
+      await conversationRepo.setActiveCaseId(caseEntity.conversationId, null);
+    }
 
     const department = caseEntity.departmentId
       ? await this.deps.departmentRepo.findById(caseEntity.departmentId)
@@ -237,6 +241,54 @@ export class EscalationService {
       correlationId: input.correlationId,
       conversationId: input.conversationId,
     });
+
+    if (typeof caseRepo.listByConversation === "function") {
+      const existingCases = await caseRepo.listByConversation(input.conversationId);
+      const openCases = existingCases.filter(
+        (c) => !TERMINAL_CASE_STATUSES.includes(c.status) && c.status !== "PAUSED",
+      );
+      if (openCases.length > 0) {
+        const conv = await conversationRepo.findById(input.conversationId);
+        const reusable =
+          (conv?.activeCaseId ? openCases.find((c) => c.id === conv.activeCaseId) : undefined) ??
+          openCases.find((c) => Boolean(c.assignedAgentId)) ??
+          openCases.find((c) => c.status === "HUMAN_ACTIVE" || c.status === "ESCALATED") ??
+          openCases[0];
+
+        if (reusable) {
+          if (
+            input.departmentId &&
+            reusable.departmentId === null &&
+            reusable.status !== "HUMAN_ACTIVE" &&
+            reusable.status !== "ESCALATED"
+          ) {
+            const agg = await caseRepo.findById(reusable.id);
+            if (agg) {
+              await caseRepo.applyTransition({
+                caseId: agg.case.id,
+                expectedCaseVersion: agg.case.version,
+                expectedWorkflowVersion: agg.workflowInstance.version,
+                status: agg.case.status,
+                context: agg.case.context,
+                currentState: agg.workflowInstance.currentState,
+                departmentId: input.departmentId,
+                expiresAt: agg.case.expiresAt,
+              });
+            }
+          }
+          log.info(
+            { reusedCaseId: reusable.id, status: reusable.status, reason: input.reason },
+            "sendToTriage reutiliza caso abierto existente para evitar duplicados",
+          );
+          return this.escalateExistingCase({
+            caseId: reusable.id,
+            reason: input.reason,
+            priority: input.priority,
+            correlationId: input.correlationId,
+          });
+        }
+      }
+    }
 
     const resolvedGeneral = !input.departmentId
       ? await resolveGeneralDepartment(departmentRepo)
@@ -349,13 +401,23 @@ export class EscalationService {
       departmentSlug: department?.slug ?? null,
     });
 
-    const escalation = await this.deps.escalationRepo.create({
+    let escalation = await this.deps.escalationRepo.create({
       caseId: caseEntity.id,
       departmentId: effectiveDepartmentId,
       priority,
       reason,
       summary,
+      assignedAgentId: caseEntity.assignedAgentId,
     });
+
+    if (caseEntity.assignedAgentId) {
+      escalation = await this.deps.escalationRepo.updateAssignment(escalation.id, {
+        assignedAgentId: caseEntity.assignedAgentId,
+        status: "ASSIGNED",
+        departmentId: effectiveDepartmentId,
+      });
+      return { escalation, caseEntity };
+    }
 
     if (department) {
       const autoAssigned = await this.tryAutoAssign(caseEntity, escalation, department.id);

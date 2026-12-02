@@ -219,4 +219,87 @@ describe("Auto-asignacion al escalar (docs/spec/06_BACKEND_GAPS.md §2)", () => 
     expect(escalation.assignedAgentId).toBe(carlos.id);
     expect(escalation.status).toBe("ASSIGNED");
   });
+
+  it("sendToTriage reutiliza un caso HUMAN_ACTIVE existente sin duplicar casos ni quitar el agente asignado", async () => {
+    const { caseRepo, conversationRepo, departmentRepo, agentRepo, escalationService } = buildStack();
+    const support = departmentRepo.seed({ slug: "support", name: "Soporte" });
+    const jessica = agentRepo.seed({
+      name: "Jessica Chicaiza",
+      email: "jessica@isp.local",
+      role: "agent",
+      primaryDepartmentId: support.id,
+      autoAssignEnabled: true,
+    });
+    const conversation = conversationRepo.createOpen();
+    const { case: existingCase } = await caseRepo.create({
+      conversationId: conversation.id,
+      workflowType: "BILLING_BALANCE",
+      departmentId: support.id,
+      context: { workflowType: "BILLING_BALANCE", data: {} },
+      initialState: "VALIDATE_CLIENT",
+      expiresAt: null,
+    });
+    await caseRepo.applyTransition({
+      caseId: existingCase.id,
+      expectedCaseVersion: existingCase.version,
+      expectedWorkflowVersion: 1,
+      status: "HUMAN_ACTIVE",
+      context: existingCase.context,
+      currentState: "VALIDATE_CLIENT",
+      expiresAt: null,
+    });
+    await caseRepo.setAssignedAgent(existingCase.id, jessica.id);
+    await conversationRepo.setActiveCaseId(conversation.id, existingCase.id);
+
+    const { case: resultCase, escalation } = await escalationService.sendToTriage({
+      conversationId: conversation.id,
+      reason: "EXTERNAL_SERVICE_ERROR",
+      correlationId: "corr-reuse-human",
+    });
+
+    const allCases = await caseRepo.listByConversation(conversation.id);
+    expect(allCases).toHaveLength(1);
+    expect(resultCase.id).toBe(existingCase.id);
+    expect(resultCase.assignedAgentId).toBe(jessica.id);
+    expect(escalation.assignedAgentId).toBe(jessica.id);
+    expect(escalation.status).toBe("ASSIGNED");
+
+    const updatedConv = await conversationRepo.findById(conversation.id);
+    expect(updatedConv?.activeCaseId).toBe(existingCase.id);
+  });
+
+  it("sendToTriage reutiliza un caso ACTIVE existente en vez de crear un segundo caso ESCALATED", async () => {
+    const { caseRepo, conversationRepo, departmentRepo, escalationService } = buildStack();
+    const billing = departmentRepo.seed({ slug: "billing", name: "Facturación" });
+    const conversation = conversationRepo.createOpen();
+    const { case: existingActive } = await caseRepo.create({
+      conversationId: conversation.id,
+      workflowType: "BILLING_BALANCE",
+      departmentId: billing.id,
+      context: { workflowType: "BILLING_BALANCE", data: {} },
+      initialState: "VALIDATE_CLIENT",
+      expiresAt: null,
+    });
+    await caseRepo.applyTransition({
+      caseId: existingActive.id,
+      expectedCaseVersion: existingActive.version,
+      expectedWorkflowVersion: 1,
+      status: "ACTIVE",
+      context: existingActive.context,
+      currentState: "VALIDATE_CLIENT",
+      expiresAt: null,
+    });
+    await conversationRepo.setActiveCaseId(conversation.id, existingActive.id);
+
+    const { case: escalatedCase } = await escalationService.sendToTriage({
+      conversationId: conversation.id,
+      reason: "MAX_CLARIFY_ATTEMPTS_EXCEEDED",
+      correlationId: "corr-reuse-active",
+    });
+
+    const allCases = await caseRepo.listByConversation(conversation.id);
+    expect(allCases).toHaveLength(1);
+    expect(escalatedCase.id).toBe(existingActive.id);
+    expect(escalatedCase.status).toBe("ESCALATED");
+  });
 });

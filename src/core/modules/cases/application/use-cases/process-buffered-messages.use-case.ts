@@ -527,15 +527,114 @@ export class ProcessBufferedMessagesUseCase {
         };
       }
 
+      const normalizedCustomerText = customerText
+        .toLowerCase()
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .trim();
+
+      const hasOpeningGreeting =
+        /(?:^|[\s¡!.,;:-])(hola|buenas(?:\s+(?:dias|tardes|noches))?|buenos\s+dias|saludos|que\s+tal)(?=$|[\s?!.,;:-])/i.test(
+          normalizedCustomerText,
+        );
+
+      const mentionsNewPaymentSubmission =
+        /\b(envio|envie|mando|mande|voy\s+a\s+(?:enviar|mandar|pasar)|le\s+(?:envio|mando|paso)|adjunto)\b/i.test(
+          normalizedCustomerText,
+        ) &&
+        /\b(pago|comprobante|transferencia|deposito|internet|factura|plan|mensualidad)\b/i.test(
+          normalizedCustomerText,
+        );
+
+      const mentionsPaymentOrReceiptQuestion =
+        /\?/.test(customerText) ||
+        /\b(foto\s+del\s+pago|ya\s+no\s+es\s+necesario|es\s+necesario)\b/i.test(normalizedCustomerText);
+
+      if (
+        !activeAggregate &&
+        mentionsNewPaymentSubmission &&
+        !reportsOutage &&
+        !visualReceipt &&
+        !requiresUnsupportedMediaRouting
+      ) {
+        const {
+          isClosing: _isClosing,
+          isThankYou: _isThankYou,
+          isCourtesy: _isCourtesy,
+          serviceConfirmed: _serviceConfirmed,
+          ...cleanEntities
+        } = interpretation.entities ?? {};
+        interpretation = {
+          type: "NEW_INTENT",
+          intent: "billing.record_payment",
+          entities: cleanEntities,
+          confidence: Math.max(interpretation.confidence, 0.92),
+        };
+      }
+
+      const hasExplicitNewRequest =
+        (interpretation.type === "NEW_INTENT" ||
+          interpretation.type === "CHANGE_TOPIC" ||
+          interpretation.type === "REQUEST_HUMAN") &&
+        Boolean(interpretation.intent) &&
+        interpretation.intent !== "general.inquiry" &&
+        interpretation.intent !== "unknown";
+
       // La IA analiza y decide el propósito real del mensaje (cierre, satisfacción o cortesía)
-      // sin depender de listas de emojis ni expresiones regulares quemadas en código
-      const isClosingOrThankYou = Boolean(
+      // sin depender de listas de emojis ni expresiones regulares quemadas en código.
+      // Nunca se trata como despedida post-cierre un saludo de apertura ("Buenas", "Buenos días", "Hola"),
+      // una intención concreta nueva (ej. pago/soporte) ni un mensaje sobre un cierre antiguo (>48h).
+      const rawClosingOrThankYou = Boolean(
         interpretation.entities?.isClosing ||
         interpretation.entities?.isThankYou ||
         interpretation.entities?.isCourtesy ||
         interpretation.entities?.serviceConfirmed ||
         interpretation.type === "CANCEL",
       );
+
+      const isPostCampaignAck =
+        lastOutboundWasTemplate &&
+        (!lastCompletedCase ||
+          (lastOutboundBeforeBatch !== undefined &&
+            lastOutboundBeforeBatch.createdAt.getTime() >= lastCompletedCase.updatedAt.getTime()));
+
+      const isWithinPostCloseWindow =
+        isPostCampaignAck ||
+        !lastCompletedCase ||
+        (closedMinutesAgo !== null && closedMinutesAgo <= 48 * 60);
+
+      const blocksPostCloseAck =
+        hasOpeningGreeting ||
+        hasExplicitNewRequest ||
+        mentionsNewPaymentSubmission ||
+        mentionsPaymentOrReceiptQuestion;
+
+      const isClosingOrThankYou =
+        rawClosingOrThankYou && !blocksPostCloseAck && isWithinPostCloseWindow;
+
+      if (
+        !activeAggregate &&
+        rawClosingOrThankYou &&
+        !isClosingOrThankYou &&
+        interpretation.type === "CANCEL" &&
+        (!interpretation.intent ||
+          interpretation.intent === "general.inquiry" ||
+          interpretation.intent === "unknown")
+      ) {
+        const {
+          isClosing: _isClosing,
+          isThankYou: _isThankYou,
+          isCourtesy: _isCourtesy,
+          serviceConfirmed: _serviceConfirmed,
+          ...cleanEntities
+        } = interpretation.entities ?? {};
+        interpretation = {
+          ...interpretation,
+          type: "UNCLEAR",
+          intent: "unknown",
+          entities: cleanEntities,
+        };
+      }
 
       if (
         isClosingOrThankYou &&
@@ -567,12 +666,6 @@ export class ProcessBufferedMessagesUseCase {
         !reportsOutage &&
         !requiresUnsupportedMediaRouting
       ) {
-        const isPostCampaignAck =
-          lastOutboundWasTemplate &&
-          (!lastCompletedCase ||
-            (lastOutboundBeforeBatch !== undefined &&
-              lastOutboundBeforeBatch.createdAt.getTime() >= lastCompletedCase.updatedAt.getTime()));
-
         if (isPostCampaignAck) {
           log.info(
             { conversationId, customerText: text.slice(0, 60) },
@@ -589,6 +682,9 @@ export class ProcessBufferedMessagesUseCase {
             { conversationId, customerText: text.slice(0, 60) },
             "Agradecimiento/cortesía post-cierre ya respondido anteriormente; guardando silencio para evitar bucle",
           );
+          if (isConvClosedOrResolved) {
+            await this.deps.conversationRepo.resetUnreadCount(conversationId);
+          }
           return;
         }
         log.info(
@@ -603,7 +699,7 @@ export class ProcessBufferedMessagesUseCase {
 
         const thankYouReply = await this.deps.composeReply.execute({
           caseId: lastCompletedCase?.id ?? "none",
-          workflowType: lastCompletedCase?.workflowType ?? "GENERAL_INQUIRY",
+          workflowType: "GENERAL_INQUIRY",
           stepOutcome: {
             action: "CLOSING_ACKNOWLEDGMENT",
             status: "COMPLETED",
@@ -625,6 +721,9 @@ export class ProcessBufferedMessagesUseCase {
           body: thankYouReply,
           log,
         });
+        if (isConvClosedOrResolved) {
+          await this.deps.conversationRepo.resetUnreadCount(conversationId);
+        }
         return;
       }
 

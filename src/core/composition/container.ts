@@ -767,6 +767,7 @@ export function createContainer(): Container {
     messageRepo,
     auditRepo,
     logger: casesLogger,
+    broadcaster,
     agentRepo,
     departmentRepo,
     enqueueQualityReview,
@@ -957,7 +958,7 @@ export function createContainer(): Container {
     agentRepo,
     departmentRepo,
   );
-  const listMessages = new ListMessagesUseCase(conversationRepo, messageRepo);
+  const listMessages = new ListMessagesUseCase(conversationRepo, messageRepo, caseRepo, agentRepo);
   const markAsRead = new MarkConversationAsReadUseCase(conversationRepo, broadcaster);
   const replyAsHuman = new ReplyAsHumanUseCase({
     conversationRepo,

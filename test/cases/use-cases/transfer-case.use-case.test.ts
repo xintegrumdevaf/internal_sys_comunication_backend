@@ -442,5 +442,91 @@ describe("TransferCaseUseCase - Auto-asignación al transferir de área", () => 
     expect(transferred.assignedAgentId).toBe(inactiveAgent.id);
     expect(transferred.departmentId).toBe(billing.id);
   });
+
+  it("cancela casos hermanos huérfanos no terminales y resuelve sus escalaciones pendientes al transferir", async () => {
+    const { caseRepo, agentRepo, escalationRepo, transferCase, support, billing } = buildTestStack();
+
+    const jessica = agentRepo.seed({
+      name: "Jessica Chicaiza",
+      email: "jessica-sibling@isp.local",
+      role: "agent",
+      primaryDepartmentId: support.id,
+      active: true,
+      autoAssignEnabled: true,
+    });
+
+    const { case: primaryCase } = await caseRepo.create({
+      conversationId: "conv-sibling-cleanup",
+      workflowType: "BILLING_BALANCE",
+      departmentId: billing.id,
+      context: { workflowType: "BILLING_BALANCE", data: {} },
+      initialState: "VALIDATE_CLIENT",
+      expiresAt: null,
+    });
+    await caseRepo.applyTransition({
+      caseId: primaryCase.id,
+      expectedCaseVersion: primaryCase.version,
+      expectedWorkflowVersion: 1,
+      status: "HUMAN_ACTIVE",
+      context: primaryCase.context,
+      currentState: "VALIDATE_CLIENT",
+      expiresAt: null,
+    });
+
+    // Caso huérfano ESCALATED sin agente en la misma conversación
+    const { case: orphanCase } = await caseRepo.create({
+      conversationId: "conv-sibling-cleanup",
+      workflowType: "GENERAL_INQUIRY",
+      departmentId: billing.id,
+      context: { workflowType: "GENERAL_INQUIRY", data: {} },
+      initialState: "TRIAGE",
+      expiresAt: null,
+    });
+    await caseRepo.applyTransition({
+      caseId: orphanCase.id,
+      expectedCaseVersion: orphanCase.version,
+      expectedWorkflowVersion: 1,
+      status: "ESCALATED",
+      context: orphanCase.context,
+      currentState: "TRIAGE",
+      expiresAt: null,
+    });
+    await escalationRepo.create({
+      caseId: orphanCase.id,
+      departmentId: billing.id,
+      priority: "normal",
+      reason: "EXTERNAL_SERVICE_ERROR",
+      summary: {
+        problem: "Error previo",
+        workflow: "GENERAL_INQUIRY",
+        department: "billing",
+        status: "ESCALATED",
+        reason: "EXTERNAL_SERVICE_ERROR",
+        completedSteps: [],
+        results: {},
+        pendingAction: "Atender",
+        timeline: [],
+      },
+    });
+
+    const transferred = await transferCase.execute({
+      caseId: primaryCase.id,
+      toDepartmentId: support.id,
+      toAgentId: jessica.id,
+      reason: "Requiere cambio de clave",
+      agentUserId: "user-admin",
+    });
+
+    expect(transferred.id).toBe(primaryCase.id);
+    expect(transferred.status).toBe("HUMAN_ACTIVE");
+    expect(transferred.assignedAgentId).toBe(jessica.id);
+
+    const orphanAfter = await caseRepo.findById(orphanCase.id);
+    expect(orphanAfter?.case.status).toBe("CANCELLED");
+    expect(orphanAfter?.case.assignedAgentId).toBeNull();
+
+    const orphanEscAfter = await escalationRepo.findByCaseId(orphanCase.id);
+    expect(orphanEscAfter?.status).toBe("RESOLVED");
+  });
 });
 

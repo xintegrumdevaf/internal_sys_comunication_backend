@@ -7,6 +7,7 @@ import type { CrmBridgePort } from "../../../crm-bridge/application/ports/crm-br
 import type { AgentRepositoryPort } from "../../../departments/application/ports/agent.repository.port";
 import type { DepartmentRepositoryPort } from "../../../departments/application/ports/department.repository.port";
 import { assertCanWriteCase, resolveActingAgent } from "../../../escalation/application/use-cases/agent-case-auth";
+import { resolveConversationCases } from "../services/resolve-conversation-cases";
 import { isGeneralDepartment } from "../../../departments/application/services/general-department.helper";
 import { emptyContextFor } from "../../../cases/domain/contexts/case-context";
 import type { Message } from "../../domain/message.entity";
@@ -129,7 +130,11 @@ export class ReplyAsHumanUseCase {
       this.deps.departmentRepo
     ) {
       const cases = await caseRepo.listByConversation(conversation.id);
-      const humanCase = cases.find((c) => c.status === "HUMAN_ACTIVE" || c.status === "ESCALATED");
+      const { activeCase } = resolveConversationCases(conversation, cases);
+      const humanCase =
+        activeCase && (activeCase.status === "HUMAN_ACTIVE" || activeCase.status === "ESCALATED")
+          ? activeCase
+          : null;
       if (humanCase) {
         const agent = await resolveActingAgent(this.deps.agentRepo, input.agentUserId);
         await assertCanWriteCase({
