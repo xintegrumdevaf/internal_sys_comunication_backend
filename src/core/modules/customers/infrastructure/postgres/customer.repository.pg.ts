@@ -1,5 +1,17 @@
 import type { Pool } from "pg";
 import type { Contract, Customer, CustomerWithDetails } from "../../domain/customer.entity";
+
+const VISIBLE_CONTRACT_STATUSES = new Set(["ACTIVO", "ACTIVE", "CORTADO", "CORTESIA"]);
+
+function isVisibleContractStatus(status: string | null | undefined): boolean {
+  if (!status) return false;
+  const normalized = status
+    .trim()
+    .toUpperCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "");
+  return VISIBLE_CONTRACT_STATUSES.has(normalized);
+}
 import { buildPhoneDigitVariants } from "./customer-search.helper";
 import type { Tag } from "../../../tags/domain/tag.entity";
 import type {
@@ -433,7 +445,7 @@ export class CustomerRepositoryPg implements CustomerRepositoryPort {
       `SELECT * FROM contract WHERE customer_id = $1 ORDER BY created_at ASC`,
       [customerId],
     );
-    return rows.map(mapContract);
+    return rows.map(mapContract).filter((c) => isVisibleContractStatus(c.status));
   }
 
   private async getConversationInfo(customerId: string): Promise<ConversationInfoRow | null> {
@@ -486,8 +498,10 @@ export class CustomerRepositoryPg implements CustomerRepositoryPort {
     );
 
     for (const row of rows) {
+      const contract = mapContract(row);
+      if (!isVisibleContractStatus(contract.status)) continue;
       const list = map.get(row.customer_id) ?? [];
-      list.push(mapContract(row));
+      list.push(contract);
       map.set(row.customer_id, list);
     }
     return map;
