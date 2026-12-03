@@ -3,11 +3,13 @@ import { requireAuth } from "../../../../shared/http/require-auth";
 import type { RealtimeBroadcaster, RealtimeEvent } from "../application/realtime-broadcaster";
 import type { DrainDepartmentQueueService } from "../../escalation/application/services/drain-department-queue.service";
 import type { SessionLifecycleService } from "../../auth/application/services/session-lifecycle.service";
+import type { AgentRepositoryPort } from "../../departments/application/ports/agent.repository.port";
 
 export type RealtimeRouterDeps = {
   broadcaster: RealtimeBroadcaster;
   drainQueue?: DrainDepartmentQueueService;
   sessionLifecycle?: SessionLifecycleService;
+  agentRepo?: AgentRepositoryPort;
 };
 
 /**
@@ -27,9 +29,12 @@ export function createRealtimeRouter(deps: RealtimeRouterDeps): Router {
 
       const departmentIds = new Set<string>();
       if (agent.primaryDepartmentId) departmentIds.add(agent.primaryDepartmentId);
-
-      // Memberships: el port no lista todos; primary + admin/manager basta para Etapa 7.
-      // Si el agente tiene primary, filtramos CASE_ESCALATED por ese depto.
+      for (const id of agent.departmentIds ?? []) departmentIds.add(id);
+      for (const id of agent.activeDepartmentIds ?? []) departmentIds.add(id);
+      if (deps.agentRepo) {
+        const memberships = await deps.agentRepo.listMembershipDepartmentIds(agent.id).catch(() => []);
+        for (const id of memberships) departmentIds.add(id);
+      }
 
       res.setHeader("Content-Type", "text/event-stream");
       res.setHeader("Cache-Control", "no-cache");

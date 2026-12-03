@@ -156,6 +156,7 @@ export class TransferCaseUseCase {
 
     if (this.deps.conversationRepo) {
       await this.deps.conversationRepo.setActiveCaseId(aggregate.case.conversationId, aggregate.case.id);
+      await this.deps.conversationRepo.touchLastActivity(aggregate.case.conversationId);
     }
 
     // Cancelar cualquier caso hermano huérfano no terminal en la misma conversación

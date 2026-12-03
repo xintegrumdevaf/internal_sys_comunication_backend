@@ -1514,6 +1514,7 @@ export function createContainer(): Container {
       broadcaster,
       drainQueue: drainDepartmentQueue,
       sessionLifecycle,
+      agentRepo,
     }),
   );
   app.use(
