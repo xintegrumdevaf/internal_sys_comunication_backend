@@ -1,4 +1,5 @@
 import type { DepartmentRepositoryPort } from "../../../departments/application/ports/department.repository.port";
+import type { DepartmentCaseRouting } from "../../../departments/domain/department-case-routing.entity";
 import type { DepartmentRoutingService } from "../../../departments/application/services/department-routing.service";
 import { resolveGeneralDepartment } from "../../../departments/application/services/general-department.helper";
 
@@ -56,7 +57,20 @@ export class DepartmentResolverService {
     return generalDept?.id ?? null;
   }
 
+  async resolveBestRoutingForContext(params: {
+    messageText: string;
+    recentContextText?: string;
+    preferredDepartmentId?: string | null;
+    preferredWorkflowType?: string | null;
+  }): Promise<DepartmentCaseRouting | null> {
+    return this.routingService?.resolveBestRoutingForContext(params) ?? null;
+  }
+
   getDepartmentSlug(departmentId: string): string | null {
     return this.routingService?.getDepartmentSlug(departmentId) ?? null;
+  }
+
+  getDepartmentName(departmentId: string): string | null {
+    return this.routingService?.getDepartmentName(departmentId) ?? null;
   }
 }

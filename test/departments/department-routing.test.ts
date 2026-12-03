@@ -547,5 +547,57 @@ describe("Enrutamiento dinámico de departamentos y casos (Configuración desde 
       expect(result.system).toContain("cartera.retiro");
       expect(result.system).toContain("clasifica SIEMPRE con ese `intent` exacto del catálogo dinámico");
     });
+
+    it("enruta según el catálogo dinámico y contexto de la conversación (Traslados vs Ventas)", async () => {
+      const trasladosDept = departmentRepo.seed({
+        slug: "traslados",
+        name: "Traslados",
+        description: "Gestión de traslados de domicilio y coordinación de instalación",
+      });
+
+      await departmentRepo.createRouting({
+        departmentId: trasladosDept.id,
+        intentKey: "traslados.aceptacion_contrato",
+        label: "Aceptación de contrato y coordinación de instalación de traslado",
+        description:
+          "- Acepto el contrato de traslado\n- Me confirma qué día sería la instalación\n- Envío PDF de aceptación de contrato",
+        handlingMode: "human_direct",
+        workflowType: "HOME_RELOCATION",
+        active: true,
+      });
+
+      await departmentRepo.createRouting({
+        departmentId: salesDeptId,
+        intentKey: "sales.aceptacion_contrato_nuevo",
+        label: "Aceptación de contrato de nueva venta",
+        description: "- Acepto el contrato de contratación nueva\n- Quiero contratar servicio nuevo",
+        handlingMode: "human_direct",
+        workflowType: "SALES",
+        active: true,
+      });
+
+      await routingService.invalidateCache();
+
+      // Caso 1: contexto con documento de traslado / instalación -> resuelve Traslados
+      const trasladoMatch = await routingService.resolveBestRoutingForContext({
+        messageText: "ACEPTO me confirma que dia seria la instalacion para organizar y recibirlos",
+        recentContextText:
+          "[Documento enviado al cliente: contrato_traslado.pdf] traslado de servicio",
+        preferredDepartmentId: trasladosDept.id,
+        preferredWorkflowType: "HOME_RELOCATION",
+      });
+      expect(trasladoMatch?.departmentId).toBe(trasladosDept.id);
+      expect(trasladoMatch?.intentKey).toBe("traslados.aceptacion_contrato");
+
+      // Caso 2: mismo "ACEPTO" pero en contexto de Ventas -> resuelve Ventas
+      const salesMatch = await routingService.resolveBestRoutingForContext({
+        messageText: "ACEPTO contratar el servicio nuevo",
+        recentContextText: "contratación nueva de plan fibra óptica",
+        preferredDepartmentId: salesDeptId,
+        preferredWorkflowType: "SALES",
+      });
+      expect(salesMatch?.departmentId).toBe(salesDeptId);
+      expect(salesMatch?.intentKey).toBe("sales.aceptacion_contrato_nuevo");
+    });
   });
 });

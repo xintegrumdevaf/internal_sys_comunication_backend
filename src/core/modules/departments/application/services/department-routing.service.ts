@@ -16,6 +16,7 @@ export interface DynamicPromptIntent {
 export class DepartmentRoutingService {
   private cache: DepartmentCaseRouting[] = [];
   private departmentSlugMap = new Map<string, string>(); // departmentId -> slug
+  private departmentNameMap = new Map<string, string>(); // departmentId -> name
   private isLoaded = false;
 
   constructor(
@@ -32,8 +33,10 @@ export class DepartmentRoutingService {
 
       this.cache = routings.filter((r) => r.active);
       this.departmentSlugMap.clear();
+      this.departmentNameMap.clear();
       for (const d of departments) {
         this.departmentSlugMap.set(d.id, d.slug);
+        this.departmentNameMap.set(d.id, d.name);
       }
 
       this.isLoaded = true;
@@ -233,7 +236,103 @@ export class DepartmentRoutingService {
     return generalDept?.id ?? null;
   }
 
+  /**
+   * Analiza el mensaje actual + el contexto reciente de la conversación contra el catálogo dinámico
+   * de casos/motivos de todos los departamentos para elegir la ruta con mayor coherencia semántica.
+   */
+  async resolveBestRoutingForContext(params: {
+    messageText: string;
+    recentContextText?: string;
+    preferredDepartmentId?: string | null;
+    preferredWorkflowType?: string | null;
+  }): Promise<DepartmentCaseRouting | null> {
+    await this.ensureLoaded();
+    if (this.cache.length === 0) return null;
+
+    const strip = (s: string) =>
+      s
+        .toLowerCase()
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "");
+
+    const stopwords = new Set([
+      "para", "como", "pero", "este", "esta", "esto", "hola", "gracias", "buenas", "buenos",
+      "tardes", "dias", "noches", "favor", "cliente", "cuando", "donde", "tiene", "puede",
+      "quiere", "estoy", "necesito", "solo", "sobre", "desde", "hasta", "porque", "aunque",
+      "entre", "hacia", "quien", "cual", "unos", "unas", "ellos", "ellas", "usted", "ustedes",
+      "archivo", "adjunto", "documento", "enviado", "recibido",
+    ]);
+
+    const tokenize = (s: string): string[] =>
+      Array.from(
+        new Set(
+          strip(s)
+            .split(/[^a-z0-9]+/)
+            .filter((t) => t.length >= 3 && !stopwords.has(t)),
+        ),
+      );
+
+    const msgTokens = tokenize(params.messageText);
+    const ctxTokens = tokenize(params.recentContextText ?? "");
+    const isShortContinuation = /\b(acepto|conforme|de\s+acuerdo|listo|confirmo|instalacion)\b/.test(
+      strip(params.messageText),
+    );
+
+    let best: { routing: DepartmentCaseRouting; score: number } | null = null;
+
+    for (const r of this.cache) {
+      const labelNorm = strip(r.label);
+      const descNorm = strip(r.description);
+      const keyNorm = strip(r.intentKey);
+      const deptNameNorm = strip(this.departmentNameMap.get(r.departmentId) ?? "");
+      const deptSlugNorm = strip(this.departmentSlugMap.get(r.departmentId) ?? "");
+
+      let semanticScore = 0;
+
+      for (const tok of msgTokens) {
+        if (labelNorm.includes(tok)) semanticScore += 4;
+        if (descNorm.includes(tok)) semanticScore += 3;
+        if (keyNorm.includes(tok)) semanticScore += 3;
+        if (deptNameNorm.includes(tok) || deptSlugNorm.includes(tok)) semanticScore += 2;
+      }
+
+      for (const tok of ctxTokens) {
+        if (labelNorm.includes(tok)) semanticScore += 2;
+        if (descNorm.includes(tok)) semanticScore += 1.5;
+        if (keyNorm.includes(tok)) semanticScore += 1.5;
+        if (deptNameNorm.includes(tok) || deptSlugNorm.includes(tok)) semanticScore += 1;
+      }
+
+      let score = semanticScore;
+      if (semanticScore > 0 || isShortContinuation) {
+        if (params.preferredDepartmentId && r.departmentId === params.preferredDepartmentId) {
+          score += 3;
+        }
+        if (
+          params.preferredWorkflowType &&
+          r.workflowType.toUpperCase() === params.preferredWorkflowType.toUpperCase()
+        ) {
+          score += 2;
+        }
+      }
+
+      if (semanticScore > 0 && r.handlingMode === "human_direct") {
+        score += 1;
+      }
+
+      if (!best || score > best.score) {
+        best = { routing: r, score };
+      }
+    }
+
+    return best && best.score >= 4 ? best.routing : null;
+  }
+
   getDepartmentSlug(departmentId: string): string | null {
     return this.departmentSlugMap.get(departmentId) ?? null;
+  }
+
+  getDepartmentName(departmentId: string): string | null {
+    return this.departmentNameMap.get(departmentId) ?? null;
   }
 }

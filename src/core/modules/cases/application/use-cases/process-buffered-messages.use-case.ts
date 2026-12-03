@@ -422,9 +422,10 @@ export class ProcessBufferedMessagesUseCase {
                 ? `[Foto adjunta: ${m.caption.trim()}]`
                 : "[Foto/comprobante enviado por el cliente]";
             } else if (mType === "document") {
+              const docActor = m.direction === "outbound" ? "enviado al cliente" : "enviado por el cliente";
               bodyText = m.caption?.trim() || m.filename?.trim()
-                ? `[Documento adjunto: ${m.filename || m.caption}]`
-                : "[Documento adjunto enviado por el cliente]";
+                ? `[Documento ${docActor}: ${m.filename || m.caption}]`
+                : `[Documento ${docActor}]`;
             } else if (mType === "sticker") {
               bodyText = "[Sticker enviado por el cliente]";
             } else if (mType === "audio" || mType === "voice") {
@@ -527,23 +528,35 @@ export class ProcessBufferedMessagesUseCase {
           nowMs - m.createdAt.getTime() <= 48 * 60 * 60 * 1000,
       );
 
-      const isContractDocument =
-        hasDocumentAttachment &&
-        receiptEntities.isReceipt !== true &&
-        /\b(contrato|aceptaci[oó]n|prestaci[oó]n\s+de\s+servicios|traslado|firmado|acuerdo)\b/i.test(
-          `${text} ${messages.map((m) => `${m.filename ?? ""} ${m.caption ?? ""}`).join(" ")}`,
-        );
+      let contextCatalogRouting: Awaited<
+        ReturnType<NonNullable<typeof this.deps.departmentResolver>["resolveBestRoutingForContext"]>
+      > = null;
 
-      const isContractAcceptanceReply =
-        hasRecentOutboundDocument &&
+      const shouldConsultCatalogByContext =
         !visualReceipt &&
         !reportsOutage &&
-        /\b(acepto|aceptaci[oó]n|conforme|de\s+acuerdo|firmado|instalaci[oó]n)\b/i.test(
-          customerText || text,
-        );
+        (hasDocumentAttachment ||
+          hasRecentOutboundDocument ||
+          interpretation.intent === "general.inquiry" ||
+          interpretation.confidence < 0.75);
 
-      const isContractAcceptanceOrContractPdf =
-        !visualReceipt && !reportsOutage && (isContractDocument || isContractAcceptanceReply);
+      if (shouldConsultCatalogByContext && this.deps.departmentResolver) {
+        const recentContextText = [
+          ...recentMessages.map((m) => m.body),
+          ...messages.map((m) => `${m.filename ?? ""} ${m.caption ?? ""}`.trim()),
+        ]
+          .filter(Boolean)
+          .join(" ");
+
+        contextCatalogRouting = await this.deps.departmentResolver.resolveBestRoutingForContext({
+          messageText: text,
+          recentContextText,
+          preferredDepartmentId:
+            activeAggregate?.case.departmentId ?? lastCompletedCase?.departmentId ?? null,
+          preferredWorkflowType:
+            activeAggregate?.case.workflowType ?? lastCompletedCase?.workflowType ?? null,
+        });
+      }
 
       if (visualReceipt && !reportsOutage) {
         interpretation = {
@@ -552,12 +565,16 @@ export class ProcessBufferedMessagesUseCase {
           entities: { ...interpretation.entities, ...receiptEntities, isReceipt: true },
           confidence: Math.max(interpretation.confidence, 0.95),
         };
-      } else if (isContractAcceptanceOrContractPdf) {
+      } else if (
+        contextCatalogRouting &&
+        contextCatalogRouting.handlingMode === "ai_assisted" &&
+        contextCatalogRouting.intentKey !== interpretation.intent
+      ) {
         interpretation = {
           type: "NEW_INTENT",
-          intent: "support.home_relocation",
-          entities: { ...interpretation.entities, isContractAcceptance: true },
-          confidence: Math.max(interpretation.confidence, 0.95),
+          intent: contextCatalogRouting.intentKey,
+          entities: interpretation.entities,
+          confidence: Math.max(interpretation.confidence, 0.9),
         };
       } else if (Object.keys(receiptEntities).length > 0) {
         interpretation = {
@@ -991,59 +1008,58 @@ export class ProcessBufferedMessagesUseCase {
       // ACTIVATE
       await this.reopenIfClosed(conversationId, isConvClosedOrResolved, log);
 
-      if (isContractAcceptanceOrContractPdf) {
-        const trasladosDeptId = this.deps.departmentResolver
-          ? await this.deps.departmentResolver.resolveDepartmentId(
-              "HOME_RELOCATION",
-              "support.home_relocation",
-            )
-          : null;
-
-        let contractCaseId = activeAggregate?.case.id ?? null;
-        if (contractCaseId && activeAggregate) {
+      if (contextCatalogRouting && contextCatalogRouting.handlingMode === "human_direct") {
+        const targetWorkflowType = (contextCatalogRouting.workflowType || "GENERAL_INQUIRY") as Parameters<
+          typeof emptyContextFor
+        >[0];
+        let routedCaseId = activeAggregate?.case.id ?? null;
+        if (routedCaseId && activeAggregate) {
           if (
-            (trasladosDeptId && activeAggregate.case.departmentId !== trasladosDeptId) ||
+            activeAggregate.case.departmentId !== contextCatalogRouting.departmentId ||
             activeAggregate.case.expiresAt !== null
           ) {
             await this.deps.caseRepo.applyTransition({
-              caseId: contractCaseId,
+              caseId: routedCaseId,
               expectedCaseVersion: activeAggregate.case.version,
               expectedWorkflowVersion: activeAggregate.workflowInstance.version,
               status: activeAggregate.case.status,
               context: activeAggregate.case.context,
               currentState: activeAggregate.workflowInstance.currentState,
-              departmentId: trasladosDeptId ?? activeAggregate.case.departmentId,
+              departmentId: contextCatalogRouting.departmentId,
               expiresAt: null,
             });
           }
         } else {
           const created = await this.deps.caseRepo.create({
             conversationId,
-            workflowType: "HOME_RELOCATION",
-            departmentId: trasladosDeptId,
-            context: emptyContextFor("HOME_RELOCATION"),
+            workflowType: targetWorkflowType,
+            departmentId: contextCatalogRouting.departmentId,
+            context: emptyContextFor(targetWorkflowType),
             initialState: "INIT",
             expiresAt: null,
           });
-          contractCaseId = created.case.id;
+          routedCaseId = created.case.id;
         }
 
         if (this.deps.escalationService) {
           await this.deps.escalationService.escalateExistingCase({
-            caseId: contractCaseId,
-            reason: "Aceptación de contrato / documento contractual recibido (Traslados)",
+            caseId: routedCaseId,
+            reason: `Enrutado por contexto al motivo "${contextCatalogRouting.label}"`,
             correlationId,
           });
         }
-        await this.deps.caseRepo.setAutomationEnabled(contractCaseId, false, {
-          reason: "CONTRACT_ACCEPTANCE_ESCALATED",
+        await this.deps.caseRepo.setAutomationEnabled(routedCaseId, false, {
+          reason: "CONTEXT_CATALOG_HUMAN_DIRECT",
         });
-        await this.deps.conversationRepo.setActiveCaseId(conversationId, contractCaseId);
+        await this.deps.conversationRepo.setActiveCaseId(conversationId, routedCaseId);
 
+        const deptName =
+          this.deps.departmentResolver?.getDepartmentName(contextCatalogRouting.departmentId) ??
+          "especializado";
         await this.deliverFixedReply({
           conversationId,
           correlationId,
-          body: "¡Gracias! Hemos recibido tu confirmación de aceptación del contrato. Derivamos tu caso al área de Traslados para coordinar la fecha y los detalles de tu instalación.",
+          body: `Hemos recibido tu mensaje y lo derivamos al área de ${deptName} para brindarte atención personalizada.`,
           log,
         });
         return;
@@ -1503,7 +1519,8 @@ export class ProcessBufferedMessagesUseCase {
               receiptEntities.isReceipt = false;
             }
             if (analysis.description) {
-              parts.push(`[Adjunto documento: ${analysis.description}]`);
+              const nameHint = message.filename ? ` (${message.filename})` : "";
+              parts.push(`[Adjunto documento${nameHint}: ${analysis.description}]`);
             } else if (analysis.isReceipt === true) {
               parts.push(`[Adjunto: documento de comprobante de pago/transferencia]`);
             } else if (message.filename) {
