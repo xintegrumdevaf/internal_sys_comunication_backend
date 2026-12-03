@@ -403,6 +403,37 @@ export class MessageRepositoryPg implements MessageRepositoryPort {
     return result;
   }
 
+  async findSlaTimestampsByConversationIds(
+    conversationIds: string[],
+  ): Promise<Map<string, { lastCustomerMessageAt: Date | null; lastAgentMessageAt: Date | null }>> {
+    const result = new Map<
+      string,
+      { lastCustomerMessageAt: Date | null; lastAgentMessageAt: Date | null }
+    >();
+    if (conversationIds.length === 0) return result;
+    const { rows } = await this.pool.query<{
+      conversation_id: string;
+      last_customer_message_at: Date | null;
+      last_agent_message_at: Date | null;
+    }>(
+      `SELECT
+         conversation_id,
+         MAX(created_at) FILTER (WHERE author = 'customer' OR direction = 'inbound') AS last_customer_message_at,
+         MAX(created_at) FILTER (WHERE author = 'agent') AS last_agent_message_at
+       FROM message
+       WHERE conversation_id = ANY($1::uuid[])
+       GROUP BY conversation_id`,
+      [conversationIds],
+    );
+    for (const row of rows) {
+      result.set(row.conversation_id, {
+        lastCustomerMessageAt: row.last_customer_message_at ?? null,
+        lastAgentMessageAt: row.last_agent_message_at ?? null,
+      });
+    }
+    return result;
+  }
+
   async listByCaseAuthors(
     caseId: string,
     authors: Array<"customer" | "agent">,

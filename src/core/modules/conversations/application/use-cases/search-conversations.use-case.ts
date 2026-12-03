@@ -47,9 +47,13 @@ export class SearchConversationsUseCase {
     const matches = await this.conversationRepo.search(cleanQ, { limit: input.limit ?? 25 });
     if (matches.length === 0) return [];
 
-    const lastMap = await this.messageRepo.findLastByConversationIds(
-      matches.map((m) => m.conversation.id),
-    );
+    const convIds = matches.map((m) => m.conversation.id);
+    const [lastMap, slaTimestampsMap] = await Promise.all([
+      this.messageRepo.findLastByConversationIds(convIds),
+      this.messageRepo.findSlaTimestampsByConversationIds
+        ? this.messageRepo.findSlaTimestampsByConversationIds(convIds)
+        : Promise.resolve(new Map()),
+    ]);
 
     const dtos: ConversationSearchResultDto[] = [];
 
@@ -135,6 +139,7 @@ export class SearchConversationsUseCase {
       }
 
       const last = lastMap.get(conv.id) ?? null;
+      const slaTs = slaTimestampsMap.get(conv.id);
 
       dtos.push({
         ...conv,
@@ -150,6 +155,8 @@ export class SearchConversationsUseCase {
               createdAt: last.createdAt,
             }
           : null,
+        lastCustomerMessageAt: slaTs?.lastCustomerMessageAt ?? null,
+        lastAgentMessageAt: slaTs?.lastAgentMessageAt ?? null,
         activeCase: activeCaseDto,
         lastAttendedBy,
         matchedMessage,

@@ -126,8 +126,15 @@ export function createConversationsRouter(deps: ConversationsRouterDeps): Router
           }
         }
         let lastPreview = null;
+        let lastCustomerMessageAt: Date | null = null;
+        let lastAgentMessageAt: Date | null = null;
         if (deps.messageRepo) {
-          const lastMap = await deps.messageRepo.findLastByConversationIds([conv.id]);
+          const [lastMap, slaTimestampsMap] = await Promise.all([
+            deps.messageRepo.findLastByConversationIds([conv.id]),
+            deps.messageRepo.findSlaTimestampsByConversationIds
+              ? deps.messageRepo.findSlaTimestampsByConversationIds([conv.id])
+              : Promise.resolve(new Map()),
+          ]);
           const last = lastMap.get(conv.id);
           if (last) {
             lastPreview = {
@@ -137,11 +144,16 @@ export function createConversationsRouter(deps: ConversationsRouterDeps): Router
               createdAt: last.createdAt,
             };
           }
+          const slaTs = slaTimestampsMap.get(conv.id);
+          lastCustomerMessageAt = slaTs?.lastCustomerMessageAt ?? null;
+          lastAgentMessageAt = slaTs?.lastAgentMessageAt ?? null;
         }
         res.json({
           data: {
             ...conv,
             lastMessagePreview: lastPreview,
+            lastCustomerMessageAt,
+            lastAgentMessageAt,
             activeCase: activeCaseDto,
           },
         });

@@ -1,5 +1,10 @@
 import type { Message, MessageAuthor, MessageStatus } from "../../domain/message.entity";
 
+export type ConversationSlaTimestamps = {
+  lastCustomerMessageAt: Date | null;
+  lastAgentMessageAt: Date | null;
+};
+
 export type InsertInboundMessageInput = {
   conversationId: string;
   externalId: string;
@@ -82,6 +87,10 @@ export interface MessageRepositoryPort {
   findByIds(ids: string[]): Promise<Message[]>;
   /** Último mensaje por conversación (01_DATA_MODEL.md §6 lastMessagePreview). */
   findLastByConversationIds(conversationIds: string[]): Promise<Map<string, Message>>;
+  /** Timestamps del último mensaje de cliente y de agente/campaña por conversación para cálculo exacto de SLA. */
+  findSlaTimestampsByConversationIds?(
+    conversationIds: string[],
+  ): Promise<Map<string, ConversationSlaTimestamps>>;
   /**
    * Ventana de mensajes de un caso para analisis de calidad
    * (07_QUALITY_SUPERVISION.md §4.3) — solo autores indicados, orden cronologico.

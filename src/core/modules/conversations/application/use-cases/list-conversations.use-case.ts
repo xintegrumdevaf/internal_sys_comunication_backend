@@ -25,6 +25,8 @@ export type ConversationDto = Conversation & {
     direction: "inbound" | "outbound";
     createdAt: Date;
   } | null;
+  lastCustomerMessageAt?: Date | null;
+  lastAgentMessageAt?: Date | null;
   activeCase?: {
     id: string;
     status: string;
@@ -139,10 +141,15 @@ export class ListConversationsUseCase {
       .map((item) => item.activeAggregate?.id)
       .filter((id): id is string => Boolean(id));
 
-    const [lastMap, automationMap, agentsList, departmentsList] = await Promise.all([
-      this.messageRepo.findLastByConversationIds(resolvedItems.map((item) => item.conv.id)),
-      this.loadAutomationMap(activeCaseIds),
-      this.agentRepo ? this.agentRepo.list() : Promise.resolve([]),
+    const convIds = resolvedItems.map((item) => item.conv.id);
+    const [lastMap, slaTimestampsMap, automationMap, agentsList, departmentsList] =
+      await Promise.all([
+        this.messageRepo.findLastByConversationIds(convIds),
+        this.messageRepo.findSlaTimestampsByConversationIds
+          ? this.messageRepo.findSlaTimestampsByConversationIds(convIds)
+          : Promise.resolve(new Map()),
+        this.loadAutomationMap(activeCaseIds),
+        this.agentRepo ? this.agentRepo.list() : Promise.resolve([]),
       this.departmentRepo ? this.departmentRepo.list() : Promise.resolve([]),
     ]);
 
@@ -196,6 +203,8 @@ export class ListConversationsUseCase {
         };
       }
 
+      const slaTs = slaTimestampsMap.get(conv.id);
+
       dtos.push({
         ...conv,
         lastMessagePreview: last
@@ -210,6 +219,8 @@ export class ListConversationsUseCase {
               createdAt: last.createdAt,
             }
           : null,
+        lastCustomerMessageAt: slaTs?.lastCustomerMessageAt ?? null,
+        lastAgentMessageAt: slaTs?.lastAgentMessageAt ?? null,
         activeCase: activeCaseDto,
         lastAttendedBy,
       });

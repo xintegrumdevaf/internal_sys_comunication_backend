@@ -368,6 +368,35 @@ export class MessageRepositoryFake implements MessageRepositoryPort {
     return map;
   }
 
+  async findSlaTimestampsByConversationIds(
+    conversationIds: string[],
+  ): Promise<Map<string, { lastCustomerMessageAt: Date | null; lastAgentMessageAt: Date | null }>> {
+    const set = new Set(conversationIds);
+    const map = new Map<
+      string,
+      { lastCustomerMessageAt: Date | null; lastAgentMessageAt: Date | null }
+    >();
+    for (const message of this.messages) {
+      if (!set.has(message.conversationId)) continue;
+      const entry = map.get(message.conversationId) ?? {
+        lastCustomerMessageAt: null,
+        lastAgentMessageAt: null,
+      };
+      if (message.author === "customer" || message.direction === "inbound") {
+        if (!entry.lastCustomerMessageAt || message.createdAt > entry.lastCustomerMessageAt) {
+          entry.lastCustomerMessageAt = message.createdAt;
+        }
+      }
+      if (message.author === "agent") {
+        if (!entry.lastAgentMessageAt || message.createdAt > entry.lastAgentMessageAt) {
+          entry.lastAgentMessageAt = message.createdAt;
+        }
+      }
+      map.set(message.conversationId, entry);
+    }
+    return map;
+  }
+
   async updateMessageBodyByExternalId(
     externalId: string,
     newBody: string,
