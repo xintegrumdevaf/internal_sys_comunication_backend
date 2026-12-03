@@ -145,15 +145,36 @@ export class CustomerRepositoryPg implements CustomerRepositoryPort {
   }
 
   async upsertByNationalId(input: UpsertCustomerByNationalIdInput): Promise<Customer> {
+    const existing =
+      (input.waPhone ? await this.findByWaPhone(input.waPhone) : null) ??
+      (await this.findByNationalId(input.nationalId));
+
+    if (existing) {
+      const { rows } = await this.pool.query<CustomerRow>(
+        `UPDATE customer
+         SET national_id = COALESCE($2, national_id),
+             full_name = COALESCE($3, full_name),
+             wa_phone = COALESCE($4, wa_phone),
+             email = COALESCE($5, email),
+             address = COALESCE($6, address),
+             updated_at = now()
+         WHERE id = $1
+         RETURNING *`,
+        [
+          existing.id,
+          input.nationalId,
+          input.fullName ?? null,
+          input.waPhone ?? null,
+          input.email ?? null,
+          input.address ?? null,
+        ],
+      );
+      return mapCustomer(rows[0]!);
+    }
+
     const { rows } = await this.pool.query<CustomerRow>(
       `INSERT INTO customer (national_id, full_name, wa_phone, email, address, updated_at)
        VALUES ($1, $2, $3, $4, $5, now())
-       ON CONFLICT (national_id) DO UPDATE SET
-         full_name = COALESCE(EXCLUDED.full_name, customer.full_name),
-         wa_phone = COALESCE(EXCLUDED.wa_phone, customer.wa_phone),
-         email = COALESCE(EXCLUDED.email, customer.email),
-         address = COALESCE(EXCLUDED.address, customer.address),
-         updated_at = now()
        RETURNING *`,
       [
         input.nationalId,

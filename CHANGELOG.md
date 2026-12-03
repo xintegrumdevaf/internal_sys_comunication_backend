@@ -5,6 +5,9 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Added & Changed
+- **Cédula compartida entre múltiples números de teléfono (`0056_allow_shared_customer_national_id.sql`, `create-customer.use-case.ts`, `update-customer.use-case.ts`, `customer.repository.pg.ts`)**:
+  - Eliminada la restricción `UNIQUE` sobre `customer.national_id` en PostgreSQL (manteniendo índice no único `idx_customer_national_id`) y la validación que bloqueaba registrar o actualizar otro número de teléfono con la misma cédula, permitiendo gestión manual por parte de los asesores (p. ej. familiares o terceros del titular).
+  - Actualizado `CustomerRepositoryPg.upsertByNationalId` para resolver por `wa_phone` o `national_id` sin depender de `ON CONFLICT (national_id)`.
 - **Cálculo preciso de SLA con timestamps reales, protección contra expiración prematura tras mensajes salientes/PDF y enrutamiento semántico por catálogo dinámico (`message.repository.port.ts`, `message.repository.pg.ts`, `list-conversations.use-case.ts`, `search-conversations.use-case.ts`, `conversations.router.ts`, `department-routing.service.ts`, `department-resolver.service.ts`, `process-buffered-messages.use-case.ts`, `reply-as-human.use-case.ts`)**:
   - Expuestos `lastCustomerMessageAt` y `lastAgentMessageAt` por conversación (incluyendo respuestas de asesores y campañas masivas con `author = 'agent'`) para evitar falsos positivos de SLA cuando un evento `system` (como una transferencia) queda como último mensaje de la vista previa.
   - Evitado el cierre automático por inactividad (`EXPIRED`) cuando hubo actividad saliente de agente/campaña/plantilla en las últimas 24h o ingreso de documentos/PDF, refrescando además `expiresAt` al responder un asesor humano.

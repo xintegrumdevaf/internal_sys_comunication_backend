@@ -22,14 +22,6 @@ export class UpdateCustomerUseCase {
       }
     }
 
-    if (input.nationalId !== undefined && input.nationalId !== null && input.nationalId.trim() !== "") {
-      const cleanNationalId = input.nationalId.trim();
-      const byNationalId = await this.customerRepo.findByNationalId(cleanNationalId);
-      if (byNationalId && byNationalId.id !== id) {
-        throw businessError(`La cédula ${cleanNationalId} ya pertenece a otro cliente`);
-      }
-    }
-
     const updated = await this.customerRepo.update(id, {
       ...input,
       fullName: input.fullName !== undefined ? input.fullName?.trim() || null : undefined,

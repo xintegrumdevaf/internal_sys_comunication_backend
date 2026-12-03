@@ -23,14 +23,7 @@ export class CreateCustomerUseCase {
       }
     }
 
-    // Validar cédula duplicada si viene especificada
     const cleanNationalId = input.nationalId?.trim() || null;
-    if (cleanNationalId) {
-      const existingByNationalId = await this.customerRepo.findByNationalId(cleanNationalId);
-      if (existingByNationalId) {
-        throw businessError(`Ya existe un cliente con la cédula ${cleanNationalId}`);
-      }
-    }
 
     const created = await this.customerRepo.create({
       ...input,

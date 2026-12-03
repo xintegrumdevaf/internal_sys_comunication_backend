@@ -368,9 +368,10 @@ describe("Módulo de Contactos / Clientes (Customers & Contacts)", () => {
     expect(customerRepo.linkedPhones).toContain("593995200769");
   });
 
-  it("rechaza duplicados por teléfono o cédula al crear contacto", async () => {
+  it("rechaza duplicados por teléfono pero permite asociar la misma cédula a otro número", async () => {
     const customerRepo = new CustomerRepositoryFake();
     const createCustomer = new CreateCustomerUseCase(customerRepo);
+    const updateCustomer = new UpdateCustomerUseCase(customerRepo);
 
     await createCustomer.execute({
       fullName: "Juan Perez",
@@ -386,14 +387,23 @@ describe("Módulo de Contactos / Clientes (Customers & Contacts)", () => {
       }),
     ).rejects.toThrow("Ya existe un contacto con el teléfono");
 
-    // Misma cédula
-    await expect(
-      createCustomer.execute({
-        fullName: "Tercer Juan",
-        waPhone: "593911111111",
-        nationalId: "1712345678",
-      }),
-    ).rejects.toThrow("Ya existe un cliente con la cédula");
+    // Misma cédula con otro teléfono al crear
+    const second = await createCustomer.execute({
+      fullName: "Familiar de Juan",
+      waPhone: "593911111111",
+      nationalId: "1712345678",
+    });
+    expect(second.nationalId).toBe("1712345678");
+
+    // Misma cédula al actualizar otro contacto existente
+    const third = await createCustomer.execute({
+      fullName: "Segundo Familiar",
+      waPhone: "593922222222",
+    });
+    const updatedThird = await updateCustomer.execute(third.id, {
+      nationalId: "1712345678",
+    });
+    expect(updatedThird.nationalId).toBe("1712345678");
   });
 
   it("lista contactos con filtros de búsqueda y paginación", async () => {
