@@ -42,6 +42,7 @@ const REASON_LABELS: Record<string, string> = {
   overflow_manager: "Desborde automático a supervisión en turno",
   AI_WAITING_TIMEOUT: "Tiempo máximo de espera con IA excedido",
   AI_STUCK_TIMEOUT: "Bloqueo en flujo automático de IA",
+  AI_CLARIFY_TIMEOUT: "Sin respuesta tras solicitud de aclaración de IA",
   REQUEST_HUMAN: "Cliente solicitó hablar con un asesor",
   MAX_CLARIFY_ATTEMPTS_EXCEEDED: "IA no pudo clasificar tras varios intentos",
   EXTERNAL_SERVICE_ERROR: "Fallo en servicio externo",

@@ -278,4 +278,87 @@ describe("Etapa 5 aceptacion (docs/spec/05_BUILD_PLAN.md)", () => {
     expect(cases[0]!.status).toBe("WAITING_USER");
     expect(whatsappSender.sent[0]!.body.toLowerCase()).toContain("cédula");
   });
+
+  it("error fatal de proveedor IA (ej. Gemini HTTP 402) escala directo con AI_ERROR sin enviar CLARIFY ni reintentar en vano", async () => {
+    const caseRepo = new CaseRepositoryFake();
+    const conversationRepo = new ConversationRepositoryFake();
+    const messageRepo = new MessageRepositoryFake();
+    const whatsappSender = new WhatsAppSenderFake();
+    const departmentRepo = new DepartmentRepositoryFake();
+    departmentRepo.seed({ slug: "general", name: "General" });
+    const engine = new WorkflowEngine([supportInternetWorkflow, billingBalanceWorkflow]);
+
+    const fakeAi = new FakeAIProvider();
+    let interpretCalls = 0;
+    fakeAi.interpretImpl = async () => {
+      interpretCalls += 1;
+      throw new DomainError("AI_ERROR", "Gemini HTTP 402", { retryable: false });
+    };
+    fakeAi.extractReceiptImpl = async () => {
+      throw new DomainError("AI_ERROR", "Gemini HTTP 402", { retryable: false });
+    };
+
+    const triageCalls: Array<{ conversationId: string; reason: string; priority?: string }> = [];
+    const escalationServiceMock = {
+      sendToTriage: async (input: { conversationId: string; reason: string; priority?: string }) => {
+        triageCalls.push(input);
+        return {
+          case: {} as never,
+          escalation: {} as never,
+          customerMessage:
+            "¡Recibido, gracias! 🙌 Estamos revisando la información y te confirmamos por aquí mismo en breve.",
+        };
+      },
+      escalateExistingCase: async () => {
+        throw new Error("no esperado sin caso activo");
+      },
+    };
+
+    const conversation = conversationRepo.createOpen({ status: "resolved" });
+    const imgMsg = messageRepo.seedText(conversation.id, "[image]", {
+      type: "image",
+      mediaId: "media-402",
+      mimeType: "image/jpeg",
+    });
+
+    const useCase = new ProcessBufferedMessagesUseCase({
+      caseRepo,
+      conversationRepo,
+      messageRepo,
+      whatsappSender,
+      departmentResolver: new DepartmentResolverService(departmentRepo),
+      arbitrationService: new CaseArbitrationService(caseRepo, silentLogger),
+      interpretationProvider: new AiInterpretationAdapter(fakeAi, silentLogger),
+      engine,
+      advanceCase: new AdvanceCaseUseCase({
+        caseRepo,
+        workflowExecutionRepo: new WorkflowExecutionRepositoryFake(),
+        conversationRepo,
+        engine,
+        gateway: new N8nGatewayFake({}),
+        logger: silentLogger,
+      }),
+      composeReply: new ComposeCustomerReplyUseCase(fakeAi),
+      transcribeAudio: new TranscribeAudioUseCase(fakeAi),
+      extractReceiptData: new ExtractReceiptDataUseCase(fakeAi),
+      escalationService: escalationServiceMock as never,
+      logger: silentLogger,
+    });
+
+    await useCase.execute({
+      conversationId: conversation.id,
+      correlationId: "corr-gemini-402",
+      messages: [imgMsg],
+    });
+
+    expect(interpretCalls).toBe(1);
+    expect(triageCalls).toHaveLength(1);
+    expect(triageCalls[0]?.reason).toBe("AI_ERROR");
+    expect(triageCalls[0]?.priority).toBe("high");
+    expect(whatsappSender.sent).toHaveLength(1);
+    expect(whatsappSender.sent[0]!.body).not.toContain("No logré comprender");
+    expect(whatsappSender.sent[0]!.body).toContain("Estamos revisando la información");
+    const convAfter = await conversationRepo.findById(conversation.id);
+    expect(convAfter?.status).toBe("open");
+  });
 });

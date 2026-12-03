@@ -1,5 +1,7 @@
 import type { Logger } from "../../../../../shared/logging/logger";
 import { TERMINAL_CASE_STATUSES } from "../../domain/case.entity";
+import type { Conversation } from "../../../conversations/domain/conversation.entity";
+import type { Message } from "../../../conversations/domain/message.entity";
 import type { CaseRepositoryPort } from "../ports/case.repository.port";
 import type { AuditRepositoryPort } from "../../../audit/application/ports/audit.repository.port";
 import type { ConversationRepositoryPort } from "../../../conversations/application/ports/conversation.repository.port";
@@ -116,6 +118,19 @@ export class AiWaitingRescueService {
         }
       }
 
+      try {
+        rescuedCount += await this.rescueOrphanClarifyConversations(
+          now,
+          thresholds,
+          departmentsById,
+        );
+      } catch (err) {
+        this.deps.logger.warn(
+          { err },
+          "error rescatando conversaciones abiertas sin caso activo tras CLARIFY",
+        );
+      }
+
       if (this.deps.queueOverflowService) {
         try {
           await this.deps.queueOverflowService.overflowStaleQueues(now);
@@ -222,6 +237,19 @@ export class AiWaitingRescueService {
       priority: isStuck ? "high" : "normal",
     });
 
+    if (escalated.case.status !== "ESCALATED" && escalated.case.status !== "HUMAN_ACTIVE") {
+      this.deps.logger.warn(
+        {
+          caseId: currentCase.id,
+          conversationId: conv.id,
+          status: escalated.case.status,
+          reason,
+        },
+        "rescate omitido: el caso no quedó en ESCALATED ni HUMAN_ACTIVE tras escalateExistingCase",
+      );
+      return false;
+    }
+
     if (conv.status !== "open") {
       await this.deps.conversationRepo.setStatus(conv.id, "open");
     }
@@ -321,4 +349,217 @@ export class AiWaitingRescueService {
 
     return true;
   }
+
+  /**
+   * Rescata conversaciones abiertas (`status = 'open'`) que quedaron sin caso activo
+   * tras un `CLARIFY` de la IA (ej. "No logré comprender del todo tu solicitud...")
+   * cuando el cliente no volvió a responder tras `waitingMinutes`.
+   */
+  private async rescueOrphanClarifyConversations(
+    now: Date,
+    thresholds: { waitingMinutes: number; stuckMinutes: number },
+    departmentsById: Map<string, Department>,
+  ): Promise<number> {
+    if (!this.deps.messageRepo) return 0;
+    if (typeof this.deps.conversationRepo.listStaleOpenWithoutCase !== "function") return 0;
+
+    const cutoff = new Date(now.getTime() - thresholds.waitingMinutes * 60_000);
+    const maxAgeCutoff = new Date(now.getTime() - 48 * 60 * 60_000);
+    const candidates = await this.deps.conversationRepo.listStaleOpenWithoutCase({
+      cutoff,
+      maxAgeCutoff,
+      limit: 30,
+    });
+
+    let count = 0;
+    for (const conv of candidates) {
+      try {
+        const rescued = await this.rescueSingleOrphanClarify(
+          conv,
+          thresholds.waitingMinutes,
+          departmentsById,
+          now,
+        );
+        if (rescued) count += 1;
+      } catch (err) {
+        this.deps.logger.warn(
+          { err, conversationId: conv.id },
+          "error rescatando conversación huérfana tras CLARIFY",
+        );
+      }
+    }
+    return count;
+  }
+
+  private async rescueSingleOrphanClarify(
+    conv: Conversation,
+    waitingMinutes: number,
+    departmentsById: Map<string, Department>,
+    now: Date,
+  ): Promise<boolean> {
+    if (conv.status !== "open" || conv.activeCaseId !== null) return false;
+
+    const existingCases = await this.deps.caseRepo.listByConversation(conv.id);
+    const hasOpenCase = existingCases.some((c) => !TERMINAL_CASE_STATUSES.includes(c.status));
+    if (hasOpenCase) return false;
+
+    const rawMessages = await this.deps.messageRepo!.listByConversation(conv.id, { limit: 8 });
+    const chronological = [...rawMessages].sort(
+      (a, b) => a.createdAt.getTime() - b.createdAt.getTime(),
+    );
+    const nonSystem = chronological.filter((m) => m.author !== "system");
+    const lastMsg = nonSystem[nonSystem.length - 1];
+    if (!lastMsg || !isClarifyAiMessage(lastMsg)) return false;
+
+    const elapsedMinutes = Math.max(
+      1,
+      Math.round((now.getTime() - lastMsg.createdAt.getTime()) / 60_000),
+    );
+    if (elapsedMinutes < waitingMinutes) return false;
+
+    const priorContextMessages = nonSystem.slice(0, -1).slice(-6);
+    const inferred = await this.inferWorkflowForOrphanClarify(priorContextMessages);
+
+    const triaged = await this.deps.escalationService.sendToTriage({
+      conversationId: conv.id,
+      reason: "AI_CLARIFY_TIMEOUT",
+      correlationId: `rescue-clarify-${conv.id.slice(0, 8)}-${now.getTime()}`,
+      departmentId: inferred.departmentId,
+      workflowType: inferred.workflowType,
+      priority: "normal",
+    });
+
+    const effectiveDeptId = triaged.case.departmentId;
+    const dept = effectiveDeptId
+      ? (departmentsById.get(effectiveDeptId) ?? (await this.deps.departmentRepo.findById(effectiveDeptId)))
+      : null;
+    const areaLabel = dept?.name ?? "el área correspondiente";
+    const assignedAgentId = triaged.case.assignedAgentId;
+    const assignedAgent =
+      assignedAgentId && this.deps.agentRepo
+        ? await this.deps.agentRepo.findById(assignedAgentId)
+        : null;
+
+    const systemBody = `⏱️ Caso derivado automáticamente a ${areaLabel} tras ${elapsedMinutes} min sin respuesta luego de solicitud de aclaración IA (límite configurado: ${waitingMinutes} min).`;
+
+    const sysMessage = await this.deps.messageRepo!.insertOutbound({
+      conversationId: conv.id,
+      author: "system",
+      body: systemBody,
+      caseId: triaged.case.id,
+      status: "sent",
+    });
+    this.deps.broadcaster?.publish({
+      type: "MESSAGE_SENT",
+      conversationId: conv.id,
+      messageId: sysMessage.id,
+      author: "system",
+    });
+
+    await this.deps.caseRepo.appendEvent(triaged.case.id, "CASE_AI_TIMEOUT_RESCUED", {
+      reason: "AI_CLARIFY_TIMEOUT",
+      elapsedMinutes,
+      thresholdMinutes: waitingMinutes,
+      thresholdSource: "global",
+      departmentId: effectiveDeptId,
+      departmentName: dept?.name ?? null,
+      assignedAgentId,
+      assignedAgentName: assignedAgent?.name ?? null,
+    });
+
+    if (this.deps.auditRepo) {
+      const assignmentDetail = assignedAgent
+        ? ` y asignado automáticamente a ${assignedAgent.name}`
+        : " (quedó en cola de espera sin asesor disponible)";
+      await this.deps.auditRepo.record({
+        action: "CASE_AI_TIMEOUT_RESCUED",
+        category: "operational",
+        resourceType: "case",
+        resourceId: triaged.case.id,
+        actorType: "system",
+        actorId: null,
+        departmentId: effectiveDeptId,
+        metadata: {
+          reason: "AI_CLARIFY_TIMEOUT",
+          elapsedMinutes,
+          thresholdMinutes: waitingMinutes,
+          thresholdSource: "global",
+          departmentId: effectiveDeptId,
+          departmentName: dept?.name ?? null,
+          assignedAgentId,
+          assignedAgentName: assignedAgent?.name ?? null,
+          conversationId: conv.id,
+          workflowType: triaged.case.workflowType,
+          summary: `Derivación automática tras aclaración IA sin respuesta hacia ${areaLabel} (${elapsedMinutes} min; límite global: ${waitingMinutes} min)${assignmentDetail}.`,
+        },
+      });
+    }
+
+    this.deps.logger.info(
+      {
+        caseId: triaged.case.id,
+        conversationId: conv.id,
+        reason: "AI_CLARIFY_TIMEOUT",
+        elapsedMinutes,
+        thresholdMinutes: waitingMinutes,
+        departmentId: effectiveDeptId,
+        assignedAgentId,
+      },
+      "conversación huérfana tras CLARIFY rescatada y derivada a atención humana",
+    );
+
+    return true;
+  }
+
+  private async inferWorkflowForOrphanClarify(
+    priorMessages: Message[],
+  ): Promise<{ departmentId: string | null; workflowType?: string }> {
+    const customerText = priorMessages
+      .filter((m) => m.author === "customer")
+      .map((m) => `${m.body ?? ""} ${m.caption ?? ""}`)
+      .join(" ");
+    const recentCombinedText = priorMessages
+      .map((m) => `${m.body ?? ""} ${m.caption ?? ""}`)
+      .join(" ");
+
+    const isSupportCue =
+      /sin internet|no tengo internet|luz roja|m[oó]dem|router|wifi|wi-fi|lento|cort[oó] el internet|sin se[nñ]al|fibra|clave/i.test(
+        customerText,
+      );
+    if (isSupportCue) {
+      const deptId = await this.deps.departmentResolver.resolveDepartmentId("SUPPORT_INTERNET");
+      return {
+        departmentId: deptId,
+        workflowType: deptId ? "SUPPORT_INTERNET" : undefined,
+      };
+    }
+
+    const isBillingCue =
+      /transferencia|dep[oó]sito|comprobante|pago|pagar|cancelar|saldo|factura|deuda|suspensi[oó]n|falta de pago/i.test(
+        customerText,
+      ) ||
+      /falta de pago|orden de suspensi[oó]n|regularizar su pago|valores pendientes/i.test(
+        recentCombinedText,
+      );
+    if (isBillingCue) {
+      const deptId = await this.deps.departmentResolver.resolveDepartmentId("BILLING_BALANCE");
+      return {
+        departmentId: deptId,
+        workflowType: deptId ? "BILLING_BALANCE" : undefined,
+      };
+    }
+
+    return { departmentId: null };
+  }
+}
+
+function isClarifyAiMessage(message: Message): boolean {
+  if (message.direction !== "outbound" || message.author !== "ai") return false;
+  if (message.caption?.includes('"action":"CLARIFY"')) return true;
+  const body = message.body ?? "";
+  return (
+    body.includes("No logré comprender del todo") ||
+    body.includes("¿En qué te puedo ayudar") ||
+    body.includes("¿Tienes algún inconveniente")
+  );
 }

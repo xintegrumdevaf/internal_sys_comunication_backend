@@ -155,7 +155,12 @@ export class GeminiAdapter implements AIProviderPort {
         )
       : { ...fallback(), modelConfig: { temperature: 0.55 }, versionNumber: 0, source: "fallback_code" as const };
 
-    const payload = this.buildBasePayload(resolved.system, resolved.user, {
+    let effectiveSystem = resolved.system;
+    if (input.stepOutcome?.action === "CLOSING_ACKNOWLEDGMENT") {
+      effectiveSystem = `${effectiveSystem}\n\n## Regla obligatoria de despedida (CLOSING_ACKNOWLEDGMENT):\nRedacta únicamente una despedida cordial breve (1-2 oraciones). PROHIBIDO confirmar registros de pago, saldos al día, reconexiones o reparaciones de casos anteriores.`;
+    }
+
+    const payload = this.buildBasePayload(effectiveSystem, resolved.user, {
       jsonMode: false,
       temperature: (resolved.modelConfig.temperature as number) ?? 0.55,
     });
@@ -449,8 +454,15 @@ export class GeminiAdapter implements AIProviderPort {
 
       if (!response.ok) {
         const body = await response.text().catch(() => "");
-        this.logger.warn({ status: response.status, body: body.slice(0, 300) }, "Gemini rechazo la llamada");
-        throw new DomainError("AI_ERROR", `Gemini HTTP ${response.status}`, { retryable: true });
+        const isBillingOrAuthError =
+          response.status === 401 || response.status === 402 || response.status === 403;
+        this.logger.warn(
+          { status: response.status, body: body.slice(0, 300), isBillingOrAuthError },
+          "Gemini rechazo la llamada",
+        );
+        throw new DomainError("AI_ERROR", `Gemini HTTP ${response.status}`, {
+          retryable: !isBillingOrAuthError,
+        });
       }
 
       interface GeminiResponse {

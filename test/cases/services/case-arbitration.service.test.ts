@@ -343,4 +343,46 @@ describe("CaseArbitrationService (docs/spec/02_STATE_MACHINE.md §4)", () => {
 
     expect(decision).toEqual({ action: "CONTINUE_ACTIVE", caseId: active.id });
   });
+
+  it("billing.plan_change (ej. cancelar servicio de TV) deriva directo a REQUEST_HUMAN en Facturación y nunca activa BILLING_BALANCE", async () => {
+    const caseRepo = new CaseRepositoryFake();
+    const routingServiceFake = {
+      resolveByIntent: async () => null,
+      resolveDepartmentId: async (workflow: string) =>
+        workflow === "BILLING_BALANCE" ? "dept-facturacion-uuid" : null,
+    } as any;
+
+    const service = new CaseArbitrationService(caseRepo, silentLogger, routingServiceFake);
+
+    const decisionHuman = await service.decide({
+      conversationId: "conv-tv-cancel-1",
+      interpretation: interpretation({
+        type: "REQUEST_HUMAN",
+        intent: "billing.plan_change",
+        entities: { service: "televisión", action: "cancel_addon" },
+        confidence: 0.95,
+      }),
+    });
+    expect(decisionHuman).toEqual({
+      action: "REQUEST_HUMAN",
+      caseId: null,
+      departmentId: "dept-facturacion-uuid",
+    });
+
+    const decisionNewIntent = await service.decide({
+      conversationId: "conv-tv-cancel-2",
+      interpretation: interpretation({
+        type: "NEW_INTENT",
+        intent: "billing.plan_change",
+        entities: { service: "televisión", action: "cancel_addon" },
+        confidence: 0.92,
+      }),
+    });
+    expect(decisionNewIntent).toEqual({
+      action: "REQUEST_HUMAN",
+      caseId: null,
+      departmentId: "dept-facturacion-uuid",
+      reason: "billing.plan_change",
+    });
+  });
 });

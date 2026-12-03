@@ -45,4 +45,14 @@ export interface ConversationRepositoryPort {
    */
   setWaProfileName(id: string, name: string): Promise<void>;
   setStatus(id: string, status: ConversationStatus): Promise<void>;
+  /**
+   * Lista conversaciones en estado `open` sin caso vivo (`active_case_id IS NULL`
+   * y sin casos no terminales) cuya última actividad cayó dentro de la ventana
+   * `[maxAgeCutoff, cutoff]`, para rescatar chats huérfanos tras `CLARIFY`.
+   */
+  listStaleOpenWithoutCase?(input: {
+    cutoff: Date;
+    maxAgeCutoff: Date;
+    limit?: number;
+  }): Promise<Conversation[]>;
 }

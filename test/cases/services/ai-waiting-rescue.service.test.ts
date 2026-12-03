@@ -301,4 +301,191 @@ describe("AiWaitingRescueService", () => {
     expect(auditEntry?.metadata?.assignedAgentName).toBe("Jessica Chicaiza");
     expect(String(auditEntry?.metadata?.summary)).toContain("límite del departamento Soporte Técnico: 10 min");
   });
+
+  it("no entra en bucle infinito cuando un caso ya tiene una fila previa en escalation (caso reactivado a IA)", async () => {
+    const { caseRepo, conversationRepo, escalationRepo, departmentRepo, messageRepo, service } =
+      buildHarness();
+
+    const billingDept = departmentRepo.seed({ slug: "facturacion", name: "Facturación" });
+    const conv = conversationRepo.createOpen({ status: "open" });
+    const { case: created } = await caseRepo.create({
+      conversationId: conv.id,
+      workflowType: "BILLING_BALANCE",
+      departmentId: billingDept.id,
+      context: { workflowType: "BILLING_BALANCE", data: {} },
+      initialState: "VALIDATE_CLIENT",
+      expiresAt: null,
+    });
+
+    // Simula que el caso ya tuvo una escalación previa antes de ser devuelto a la IA
+    const previousEscalation = await escalationRepo.create({
+      caseId: created.id,
+      departmentId: billingDept.id,
+      priority: "normal",
+      reason: "REQUEST_HUMAN",
+      summary: {
+        problem: "Consulta de facturación",
+        workflow: "BILLING_BALANCE",
+        department: "Facturación",
+        status: "ESCALATED",
+        reason: "REQUEST_HUMAN",
+        completedSteps: [],
+        results: {},
+        pendingAction: "Atención humana",
+        timeline: [],
+      },
+      assignedAgentId: "agent-prev",
+    });
+    await escalationRepo.updateAssignment(previousEscalation.id, {
+      assignedAgentId: "agent-prev",
+      status: "ASSIGNED",
+      departmentId: billingDept.id,
+    });
+
+    // Luego un agente reactivó la IA -> status ACTIVE, automation enabled = true, assignedAgentId = null
+    const reactivated = await caseRepo.applyTransition({
+      caseId: created.id,
+      expectedCaseVersion: created.version,
+      expectedWorkflowVersion: 1,
+      status: "ACTIVE",
+      context: created.context,
+      currentState: "VALIDATE_CLIENT",
+      expiresAt: null,
+    });
+    await caseRepo.setAutomationEnabled(created.id, true, { reason: null });
+    reactivated.case.lastActivityAt = new Date(Date.now() - 565 * 60_000);
+
+    // Primera corrida: debe escalar de verdad, apagar IA y reabrir la fila de escalación
+    const firstRun = await service.rescueStaleCases(new Date());
+    expect(firstRun).toBe(1);
+
+    const afterFirst = await caseRepo.findById(created.id);
+    expect(afterFirst?.case.status).toBe("ESCALATED");
+    const autoAfterFirst = await caseRepo.getAutomationState(created.id);
+    expect(autoAfterFirst?.enabled).toBe(false);
+    expect(autoAfterFirst?.disabledReason).toBe("AI_STUCK_TIMEOUT");
+
+    const escAfterFirst = await escalationRepo.findByCaseId(created.id);
+    expect(escAfterFirst?.status).toBe("PENDING");
+    expect(escAfterFirst?.assignedAgentId).toBeNull();
+
+    const msgsAfterFirst = await messageRepo.listByConversation(conv.id);
+    expect(msgsAfterFirst).toHaveLength(1);
+
+    // Segunda corrida 2 minutos después: NO debe volver a rescatar ni spamear mensajes
+    const secondRun = await service.rescueStaleCases(new Date(Date.now() + 2 * 60_000));
+    expect(secondRun).toBe(0);
+    const msgsAfterSecond = await messageRepo.listByConversation(conv.id);
+    expect(msgsAfterSecond).toHaveLength(1);
+  });
+
+  it("rescata conversaciones abiertas sin caso activo atascadas en CLARIFY y las enruta a Facturación si hubo contexto de pago/transferencia", async () => {
+    const { caseRepo, conversationRepo, departmentRepo, agentRepo, messageRepo, service } =
+      buildHarness();
+
+    const billingDept = departmentRepo.seed({ slug: "facturacion", name: "Facturación" });
+    departmentRepo.seed({ slug: "general", name: "General" });
+    const billingAgent = agentRepo.seed({
+      name: "Alexandra Morquecho",
+      email: "alexandra@isp.local",
+      role: "agent",
+      primaryDepartmentId: billingDept.id,
+      autoAssignEnabled: true,
+    });
+
+    const now = new Date();
+    const twentyMinAgo = new Date(now.getTime() - 20 * 60_000);
+    const conv = conversationRepo.createOpen({
+      status: "open",
+      activeCaseId: null,
+      lastActivityAt: twentyMinAgo,
+    });
+
+    messageRepo.seedText(
+      conv.id,
+      "Estimado/a cliente, debido a la falta de pago la orden de suspensión fue emitida.",
+      {
+        direction: "outbound",
+        author: "agent",
+        caption: "template:aviso_suspension",
+        createdAt: new Date(now.getTime() - 120 * 60_000),
+      },
+    );
+    messageRepo.seedText(conv.id, "Ya le envío la transferencia", {
+      direction: "inbound",
+      author: "customer",
+      createdAt: new Date(now.getTime() - 21 * 60_000),
+    });
+    messageRepo.seedText(
+      conv.id,
+      "No logré comprender del todo tu solicitud. ¿Podrías indicarme si necesitas ayuda con soporte técnico de internet, pagos y facturación, o prefieres comunicarte con un asesor?",
+      {
+        direction: "outbound",
+        author: "ai",
+        caption: JSON.stringify({ action: "CLARIFY" }),
+        createdAt: twentyMinAgo,
+      },
+    );
+
+    const rescued = await service.rescueStaleCases(now);
+    expect(rescued).toBe(1);
+
+    const cases = await caseRepo.listByConversation(conv.id);
+    expect(cases).toHaveLength(1);
+    expect(cases[0]!.departmentId).toBe(billingDept.id);
+    expect(cases[0]!.workflowType).toBe("BILLING_BALANCE");
+    expect(cases[0]!.status).toBe("HUMAN_ACTIVE");
+    expect(cases[0]!.assignedAgentId).toBe(billingAgent.id);
+
+    const auto = await caseRepo.getAutomationState(cases[0]!.id);
+    expect(auto?.enabled).toBe(false);
+    expect(auto?.disabledReason).toBe("AI_CLARIFY_TIMEOUT");
+
+    const msgs = await messageRepo.listByConversation(conv.id);
+    const sysMsg = msgs.find((m) => m.author === "system");
+    expect(sysMsg?.body).toContain("Facturación");
+    expect(sysMsg?.body).toContain("aclaración IA");
+
+    // Una segunda corrida no debe duplicar ni volver a rescatar la conversación
+    const secondRun = await service.rescueStaleCases(new Date(now.getTime() + 2 * 60_000));
+    expect(secondRun).toBe(0);
+    expect(await caseRepo.listByConversation(conv.id)).toHaveLength(1);
+  });
+
+  it("rescata conversaciones abiertas huérfanas en CLARIFY sin pista de área hacia General", async () => {
+    const { caseRepo, conversationRepo, departmentRepo, messageRepo, service } = buildHarness();
+
+    const generalDept = departmentRepo.seed({ slug: "general", name: "General" });
+    const now = new Date();
+    const twentyMinAgo = new Date(now.getTime() - 20 * 60_000);
+    const conv = conversationRepo.createOpen({
+      status: "open",
+      activeCaseId: null,
+      lastActivityAt: twentyMinAgo,
+    });
+
+    messageRepo.seedText(conv.id, "Hola buenas", {
+      direction: "inbound",
+      author: "customer",
+      createdAt: new Date(now.getTime() - 21 * 60_000),
+    });
+    messageRepo.seedText(
+      conv.id,
+      "No logré comprender del todo tu solicitud. ¿Podrías indicarme si necesitas ayuda con soporte técnico de internet, pagos y facturación, o prefieres comunicarte con un asesor?",
+      {
+        direction: "outbound",
+        author: "ai",
+        caption: JSON.stringify({ action: "CLARIFY" }),
+        createdAt: twentyMinAgo,
+      },
+    );
+
+    const rescued = await service.rescueStaleCases(now);
+    expect(rescued).toBe(1);
+
+    const cases = await caseRepo.listByConversation(conv.id);
+    expect(cases).toHaveLength(1);
+    expect(cases[0]!.departmentId).toBe(generalDept.id);
+    expect(cases[0]!.status).toBe("ESCALATED");
+  });
 });

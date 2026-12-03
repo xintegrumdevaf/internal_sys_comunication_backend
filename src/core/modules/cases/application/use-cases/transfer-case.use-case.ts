@@ -1,6 +1,6 @@
 import { notFound, validationError } from "../../../../../shared/errors/domain-errors";
 import type { Logger } from "../../../../../shared/logging/logger";
-import type { Case } from "../../domain/case.entity";
+import { TERMINAL_CASE_STATUSES, type Case } from "../../domain/case.entity";
 import type { CaseRepositoryPort } from "../ports/case.repository.port";
 import type { DepartmentRepositoryPort } from "../../../departments/application/ports/department.repository.port";
 import type { AuditRepositoryPort } from "../../../audit/application/ports/audit.repository.port";
@@ -156,6 +156,56 @@ export class TransferCaseUseCase {
 
     if (this.deps.conversationRepo) {
       await this.deps.conversationRepo.setActiveCaseId(aggregate.case.conversationId, aggregate.case.id);
+    }
+
+    // Cancelar cualquier caso hermano huérfano no terminal en la misma conversación
+    // para evitar múltiples casos ESCALATED/HUMAN_ACTIVE coexistiendo tras la transferencia.
+    if (!isTerminal && typeof this.deps.caseRepo.listByConversation === "function") {
+      const siblingCases = await this.deps.caseRepo.listByConversation(aggregate.case.conversationId);
+      for (const sibling of siblingCases) {
+        if (sibling.id === aggregate.case.id || TERMINAL_CASE_STATUSES.includes(sibling.status)) {
+          continue;
+        }
+        try {
+          const siblingAgg = await this.deps.caseRepo.findById(sibling.id);
+          if (!siblingAgg || TERMINAL_CASE_STATUSES.includes(siblingAgg.case.status)) {
+            continue;
+          }
+          await this.deps.caseRepo.applyTransition({
+            caseId: siblingAgg.case.id,
+            expectedCaseVersion: siblingAgg.case.version,
+            expectedWorkflowVersion: siblingAgg.workflowInstance.version,
+            status: "CANCELLED",
+            context: siblingAgg.case.context,
+            currentState: siblingAgg.workflowInstance.currentState,
+            expiresAt: null,
+          });
+          await this.deps.caseRepo.setAssignedAgent(siblingAgg.case.id, null);
+          await this.deps.caseRepo.setAutomationEnabled(siblingAgg.case.id, false, {
+            reason: "SUPERSEDED_BY_CASE_TRANSFER",
+            changedBy: input.agentUserId,
+          });
+          await this.deps.caseRepo.appendEvent(siblingAgg.case.id, "CASE_CANCELLED", {
+            reason: "SUPERSEDED_BY_CASE_TRANSFER",
+            transferredCaseId: aggregate.case.id,
+            agentUserId: input.agentUserId,
+          });
+          if (this.deps.escalationRepo) {
+            const siblingEsc = await this.deps.escalationRepo.findByCaseId(siblingAgg.case.id);
+            if (siblingEsc && siblingEsc.status !== "RESOLVED") {
+              await this.deps.escalationRepo.updateAssignment(siblingEsc.id, {
+                assignedAgentId: null,
+                status: "RESOLVED",
+              });
+            }
+          }
+        } catch (err) {
+          this.deps.logger.warn(
+            { err, caseId: aggregate.case.id, siblingCaseId: sibling.id },
+            "no se pudo cancelar caso hermano huérfano al transferir caso",
+          );
+        }
+      }
     }
 
     if (assignedAgent) {

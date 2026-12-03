@@ -38,20 +38,39 @@ export class InterpretMessageUseCase {
       } catch (error) {
         const isAiError =
           error instanceof DomainError && (error.type === "AI_ERROR" || error.type === "TIMEOUT");
+        const isRetryable = !(error instanceof DomainError) || error.retryable;
         log.warn(
-          { attempt, err: error instanceof Error ? error.message : String(error), isAiError },
+          {
+            attempt,
+            err: error instanceof Error ? error.message : String(error),
+            isAiError,
+            isRetryable,
+          },
           "fallo al interpretar mensaje",
         );
-        if (!isAiError || attempt === 2) {
+        if (!isAiError || !isRetryable || attempt === 2) {
+          const errorType =
+            error instanceof DomainError && error.type === "TIMEOUT" ? "TIMEOUT" : "AI_ERROR";
+          const errorMessage = error instanceof Error ? error.message : String(error);
           log.warn(
             {
               attempt,
               fallback: "UNCLEAR",
-              err: error instanceof Error ? error.message : String(error),
+              errorType,
+              err: errorMessage,
             },
-            "interpretacion cae a UNCLEAR (el cliente vera mensaje de aclaracion)",
+            "interpretacion fallo por error tecnico del proveedor de IA",
           );
-          return { type: "UNCLEAR", intent: "unknown", entities: {}, confidence: 0 };
+          return {
+            type: "UNCLEAR",
+            intent: "unknown",
+            entities: {
+              _aiError: true,
+              _aiErrorType: errorType,
+              _aiErrorMessage: errorMessage,
+            },
+            confidence: 0,
+          };
         }
       }
     }

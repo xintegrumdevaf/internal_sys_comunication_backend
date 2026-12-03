@@ -141,6 +141,35 @@ export class ConversationRepositoryPg implements ConversationRepositoryPort {
     );
   }
 
+  async listStaleOpenWithoutCase(input: {
+    cutoff: Date;
+    maxAgeCutoff: Date;
+    limit?: number;
+  }): Promise<Conversation[]> {
+    const limit = input.limit ?? 30;
+    const { rows } = await this.pool.query<ConversationRow>(
+      `SELECT conv.*, cust.full_name AS customer_name
+       FROM conversation conv
+       LEFT JOIN customer cust
+         ON conv.customer_id = cust.id
+         OR (conv.customer_id IS NULL AND conv.wa_phone = cust.wa_phone)
+       WHERE conv.status = 'open'
+         AND conv.active_case_id IS NULL
+         AND conv.last_activity_at <= $1
+         AND conv.last_activity_at >= $2
+         AND NOT EXISTS (
+           SELECT 1
+           FROM "case" c
+           WHERE c.conversation_id = conv.id
+             AND c.status NOT IN ('COMPLETED', 'EXPIRED', 'CANCELLED')
+         )
+       ORDER BY conv.last_activity_at ASC
+       LIMIT $3`,
+      [input.cutoff, input.maxAgeCutoff, limit],
+    );
+    return rows.map(mapRow);
+  }
+
   async list(filter: ListConversationsFilter): Promise<Conversation[]> {
     const baseQuery = `
       SELECT c.*, cust.full_name AS customer_name

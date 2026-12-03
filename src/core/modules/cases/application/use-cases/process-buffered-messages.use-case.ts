@@ -476,8 +476,9 @@ export class ProcessBufferedMessagesUseCase {
         /no tengo internet|sin internet|sin servicio|no hay internet|luz roja|m[aá]s lento|no me funciona/i.test(
           customerText,
         ) ||
-        ((interpretation.intent === "support.internet" ||
-          interpretation.intent === "support.slow_internet") &&
+        (interpretation.type !== "CANCEL" &&
+          (interpretation.intent === "support.internet" ||
+            interpretation.intent === "support.slow_internet") &&
           customerText.length > 0);
       const nowMs = Date.now();
       const RECENT_ATTACHMENT_WINDOW_MS = 30 * 60 * 1000; // 30 minutos de correlación temporal
@@ -566,10 +567,17 @@ export class ProcessBufferedMessagesUseCase {
       }
 
       if (visualReceipt && !reportsOutage) {
+        const {
+          isClosing: _isClosing,
+          isThankYou: _isThankYou,
+          isCourtesy: _isCourtesy,
+          serviceConfirmed: _serviceConfirmed,
+          ...cleanEntities
+        } = interpretation.entities ?? {};
         interpretation = {
           type: "NEW_INTENT",
           intent: "billing.record_payment",
-          entities: { ...interpretation.entities, ...receiptEntities, isReceipt: true },
+          entities: { ...cleanEntities, ...receiptEntities, isReceipt: true },
           confidence: Math.max(interpretation.confidence, 0.95),
         };
       } else if (
@@ -590,9 +598,64 @@ export class ProcessBufferedMessagesUseCase {
         };
       }
 
+      const normalizedCustomerText = customerText
+        .toLowerCase()
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .trim();
+
+      const hasOpeningGreeting =
+        /(?:^|[\s¡!.,;:-])(hola|buenas(?:\s+(?:dias|tardes|noches))?|buenos\s+dias|saludos|que\s+tal)(?=$|[\s?!.,;:-])/i.test(
+          normalizedCustomerText,
+        );
+
+      const mentionsNewPaymentSubmission =
+        /\b(envio|envie|mando|mande|voy\s+a\s+(?:enviar|mandar|pasar)|le\s+(?:envio|mando|paso)|adjunto)\b/i.test(
+          normalizedCustomerText,
+        ) &&
+        /\b(pago|comprobante|transferencia|deposito|internet|factura|plan|mensualidad)\b/i.test(
+          normalizedCustomerText,
+        );
+
+      const mentionsPaymentOrReceiptQuestion =
+        /\?/.test(customerText) ||
+        /\b(foto\s+del\s+pago|ya\s+no\s+es\s+necesario|es\s+necesario)\b/i.test(normalizedCustomerText);
+
+      if (
+        !activeAggregate &&
+        mentionsNewPaymentSubmission &&
+        !reportsOutage &&
+        !visualReceipt &&
+        !requiresUnsupportedMediaRouting
+      ) {
+        const {
+          isClosing: _isClosing,
+          isThankYou: _isThankYou,
+          isCourtesy: _isCourtesy,
+          serviceConfirmed: _serviceConfirmed,
+          ...cleanEntities
+        } = interpretation.entities ?? {};
+        interpretation = {
+          type: "NEW_INTENT",
+          intent: "billing.record_payment",
+          entities: cleanEntities,
+          confidence: Math.max(interpretation.confidence, 0.92),
+        };
+      }
+
+      const hasExplicitNewRequest =
+        (interpretation.type === "NEW_INTENT" ||
+          interpretation.type === "CHANGE_TOPIC" ||
+          interpretation.type === "REQUEST_HUMAN") &&
+        Boolean(interpretation.intent) &&
+        interpretation.intent !== "general.inquiry" &&
+        interpretation.intent !== "unknown";
+
       // La IA analiza y decide el propósito real del mensaje (cierre, satisfacción o cortesía)
-      // sin depender de listas de emojis ni expresiones regulares quemadas en código
-      const isClosingOrThankYou = Boolean(
+      // sin depender de listas de emojis ni expresiones regulares quemadas en código.
+      // Nunca se trata como despedida post-cierre un saludo de apertura ("Buenas", "Buenos días", "Hola"),
+      // una intención concreta nueva (ej. pago/soporte) ni un mensaje sobre un cierre antiguo (>48h).
+      const rawClosingOrThankYou = Boolean(
         interpretation.entities?.isClosing ||
         interpretation.entities?.isThankYou ||
         interpretation.entities?.isCourtesy ||
@@ -600,7 +663,58 @@ export class ProcessBufferedMessagesUseCase {
         interpretation.type === "CANCEL",
       );
 
-      if (isClosingOrThankYou && !activeAggregate && !reportsOutage && !visualReceipt && !requiresUnsupportedMediaRouting) {
+      const isPostCampaignAck =
+        lastOutboundWasTemplate &&
+        (!lastCompletedCase ||
+          (lastOutboundBeforeBatch !== undefined &&
+            lastOutboundBeforeBatch.createdAt.getTime() >= lastCompletedCase.updatedAt.getTime()));
+
+      const isWithinPostCloseWindow =
+        isPostCampaignAck ||
+        !lastCompletedCase ||
+        (closedMinutesAgo !== null && closedMinutesAgo <= 48 * 60);
+
+      const blocksPostCloseAck =
+        hasOpeningGreeting ||
+        hasExplicitNewRequest ||
+        mentionsNewPaymentSubmission ||
+        mentionsPaymentOrReceiptQuestion;
+
+      const isClosingOrThankYou =
+        rawClosingOrThankYou && !blocksPostCloseAck && isWithinPostCloseWindow;
+
+      if (
+        !activeAggregate &&
+        rawClosingOrThankYou &&
+        !isClosingOrThankYou &&
+        interpretation.type === "CANCEL" &&
+        (!interpretation.intent ||
+          interpretation.intent === "general.inquiry" ||
+          interpretation.intent === "unknown")
+      ) {
+        const {
+          isClosing: _isClosing,
+          isThankYou: _isThankYou,
+          isCourtesy: _isCourtesy,
+          serviceConfirmed: _serviceConfirmed,
+          ...cleanEntities
+        } = interpretation.entities ?? {};
+        interpretation = {
+          ...interpretation,
+          type: "UNCLEAR",
+          intent: "unknown",
+          entities: cleanEntities,
+        };
+      }
+
+      if (
+        isClosingOrThankYou &&
+        !activeAggregate &&
+        !reportsOutage &&
+        !visualReceipt &&
+        !hasValidMediaInBatch &&
+        !requiresUnsupportedMediaRouting
+      ) {
         interpretation = {
           ...interpretation,
           type: "CANCEL",
@@ -614,13 +728,15 @@ export class ProcessBufferedMessagesUseCase {
       //    guardar silencio absoluto y no reabrir la conversación cerrada.
       // 2) Si ya se envió un acuse/despedida previa tras el cierre de un caso, guardar silencio absoluto.
       // 3) Caso contrario, componer una despedida 100% natural con composeReply (sin plantilla mecánica).
-      if (!activeAggregate && isClosingOrThankYou && !requiresUnsupportedMediaRouting) {
-        const isPostCampaignAck =
-          lastOutboundWasTemplate &&
-          (!lastCompletedCase ||
-            (lastOutboundBeforeBatch !== undefined &&
-              lastOutboundBeforeBatch.createdAt.getTime() >= lastCompletedCase.updatedAt.getTime()));
-
+      // NUNCA aplicar cierre/cortesía cuando el cliente adjuntó un comprobante visual, media real o reporta falla.
+      if (
+        !activeAggregate &&
+        isClosingOrThankYou &&
+        !visualReceipt &&
+        !hasValidMediaInBatch &&
+        !reportsOutage &&
+        !requiresUnsupportedMediaRouting
+      ) {
         if (isPostCampaignAck) {
           log.info(
             { conversationId, customerText: text.slice(0, 60) },
@@ -637,6 +753,9 @@ export class ProcessBufferedMessagesUseCase {
             { conversationId, customerText: text.slice(0, 60) },
             "Agradecimiento/cortesía post-cierre ya respondido anteriormente; guardando silencio para evitar bucle",
           );
+          if (isConvClosedOrResolved) {
+            await this.deps.conversationRepo.resetUnreadCount(conversationId);
+          }
           return;
         }
         log.info(
@@ -644,24 +763,15 @@ export class ProcessBufferedMessagesUseCase {
           "Cierre / agradecimiento / cortesía post-cierre interpretado: redactando despedida natural única",
         );
 
-        const lastAssistantOrAgentMessage = [...priorChronological]
-          .reverse()
-          .find((m) => m.direction === "outbound" && (m.author === "ai" || m.author === "agent"))
-          ?.body?.slice(0, 280);
-
         const thankYouReply = await this.deps.composeReply.execute({
           caseId: lastCompletedCase?.id ?? "none",
-          workflowType: lastCompletedCase?.workflowType ?? "GENERAL_INQUIRY",
+          workflowType: "GENERAL_INQUIRY",
           stepOutcome: {
             action: "CLOSING_ACKNOWLEDGMENT",
             status: "COMPLETED",
             result: {
-              priorWorkflowType: lastCompletedCase?.workflowType ?? null,
-              closeReason: previousCompletedCase?.closeReason ?? null,
-              resolutionNote: previousCompletedCase?.resolutionNote ?? null,
               serviceConfirmed: Boolean(interpretation.entities?.serviceConfirmed),
               customerSentSticker: messages.some((m) => m.type.toLowerCase() === "sticker"),
-              lastAssistantOrAgentMessage: lastAssistantOrAgentMessage ?? null,
             },
           },
           customerText: text,
@@ -673,6 +783,9 @@ export class ProcessBufferedMessagesUseCase {
           body: thankYouReply,
           log,
         });
+        if (isConvClosedOrResolved) {
+          await this.deps.conversationRepo.resetUnreadCount(conversationId);
+        }
         return;
       }
 
@@ -792,6 +905,56 @@ export class ProcessBufferedMessagesUseCase {
           activeAggregate,
           interpretation,
           isConvClosedOrResolved,
+          log,
+        });
+        return;
+      }
+
+      if (interpretation.entities?._aiError === true) {
+        await this.reopenIfClosed(conversationId, isConvClosedOrResolved, log);
+        const aiErrorReason =
+          interpretation.entities._aiErrorType === "TIMEOUT" ? "TIMEOUT" : "AI_ERROR";
+        const aiErrorDetail =
+          typeof interpretation.entities._aiErrorMessage === "string"
+            ? interpretation.entities._aiErrorMessage
+            : "Error del proveedor de IA";
+        log.error(
+          {
+            conversationId,
+            activeCaseId: activeAggregate?.case.id ?? null,
+            aiErrorReason,
+            aiErrorDetail,
+          },
+          "Proveedor de IA no disponible; escalando inmediatamente con AI_ERROR sin enviar CLARIFY",
+        );
+
+        let replyBody = businessReplyForReason(aiErrorReason);
+        if (activeAggregate) {
+          if (this.deps.escalationService) {
+            const { customerMessage } = await this.deps.escalationService.escalateExistingCase({
+              caseId: activeAggregate.case.id,
+              reason: aiErrorReason,
+              priority: "high",
+              correlationId,
+            });
+            replyBody = customerMessage;
+          } else {
+            await this.escalateToHuman(activeAggregate.case.id, log);
+          }
+        } else if (this.deps.escalationService) {
+          const { customerMessage } = await this.deps.escalationService.sendToTriage({
+            conversationId,
+            reason: aiErrorReason,
+            priority: "high",
+            correlationId,
+          });
+          replyBody = customerMessage;
+        }
+
+        await this.deliverFixedReply({
+          conversationId,
+          correlationId,
+          body: replyBody,
           log,
         });
         return;
@@ -958,12 +1121,11 @@ export class ProcessBufferedMessagesUseCase {
 
         const farewellReply = await this.deps.composeReply.execute({
           caseId: decision.caseId,
-          workflowType: activeToClose?.case.workflowType ?? "GENERAL_INQUIRY",
+          workflowType: "GENERAL_INQUIRY",
           stepOutcome: {
             action: "CLOSING_ACKNOWLEDGMENT",
             status: "COMPLETED",
             result: {
-              priorWorkflowType: activeToClose?.case.workflowType ?? null,
               serviceConfirmed: Boolean(interpretation.entities?.serviceConfirmed),
             },
           },
@@ -981,6 +1143,22 @@ export class ProcessBufferedMessagesUseCase {
 
       if (decision.action === "CONTINUE_ACTIVE") {
         await this.reopenIfClosed(conversationId, isConvClosedOrResolved, log);
+        if (
+          visualReceipt &&
+          interpretation.intent === "billing.record_payment" &&
+          activeAggregate?.case.workflowType === "BILLING_BALANCE"
+        ) {
+          await this.escalateVisualPaymentReceipt({
+            targetCaseId: decision.caseId,
+            conversationId,
+            correlationId,
+            interpretation,
+            inheritedContext,
+            text,
+            log,
+          });
+          return;
+        }
         const advanced = await this.deps.advanceCase.execute({
           caseId: decision.caseId,
           correlationId,
@@ -1122,162 +1300,162 @@ export class ProcessBufferedMessagesUseCase {
       });
 
       // Si la intención interpretada por la IA fue registrar un comprobante o reporte de pago (billing.record_payment):
-      // - Si ya cuenta con todos los datos necesarios (cédula, monto y referencia), el workflow avanza y registra el pago automáticamente.
-      // - Si no cuenta con los datos completos (caso habitual al mandar foto o aviso de pago), se deriva de inmediato a Cartera, se acusa recibo y se silencia el bot.
+      // - Todo comprobante visual (foto/documento) se deriva SIEMPRE a Facturación/Cartera para validación manual,
+      //   incluso si trae cédula, monto y referencia completos.
+      // - Solo si es reporte estructurado sin adjunto visual con los 3 datos completos puede auto-registrarse.
       if (interpretation.intent === "billing.record_payment") {
-        const canAutoRecord = Boolean(
-          interpretation.entities?.nationalId &&
-          interpretation.entities?.amount !== undefined &&
-          interpretation.entities?.reference
-        );
-
-        if (!canAutoRecord) {
-          const billingDeptId = await this.deps.departmentResolver.resolveDepartmentId("BILLING_BALANCE", interpretation.intent);
-          const billingDeptSlug = billingDeptId ? this.deps.departmentResolver.getDepartmentSlug(billingDeptId) : null;
-          log.info(
-            { departmentId: billingDeptId, departmentSlug: billingDeptSlug },
-            `Comprobante/pago reportado (incompleto para auto-registro): derivando a departamento de cartera/pagos (ID: ${billingDeptId ?? "desconocido"})`,
+        const canAutoRecord =
+          !visualReceipt &&
+          Boolean(
+            interpretation.entities?.nationalId &&
+            interpretation.entities?.amount !== undefined &&
+            interpretation.entities?.reference
           );
 
-        if (activeAggregate && activeAggregate.case.workflowType === "SUPPORT_INTERNET") {
-          await this.deps.caseRepo.applyTransition({
-            caseId: activeAggregate.case.id,
-            expectedCaseVersion: activeAggregate.case.version,
-            expectedWorkflowVersion: activeAggregate.workflowInstance.version,
-            status: "COMPLETED",
-            context: activeAggregate.case.context,
-            currentState: "CLOSED_PENDING_PAYMENT",
-            expiresAt: null,
-          });
-        }
-
-        const fresh = await this.deps.caseRepo.findById(targetCaseId);
-        if (fresh) {
-          const rawBalance = inheritedContext.balance as Record<string, unknown> | undefined;
-          const inheritedClient = (inheritedContext as { client?: { nationalId: string; fullName: string } }).client;
-          const mergedContext: BillingBalanceContext = {
-            purpose: "record_payment",
-            client: inheritedClient,
-            balance: {
-              hasDebt: true,
-              amount:
-                typeof rawBalance?.amount === "number"
-                  ? rawBalance.amount
-                  : typeof rawBalance?.debt === "number"
-                    ? rawBalance.debt
-                    : undefined,
-            },
-            payment: {
-              amount: typeof interpretation.entities?.amount === "number" ? interpretation.entities.amount : undefined,
-              reference: typeof interpretation.entities?.reference === "string" ? interpretation.entities.reference : undefined,
-              date: typeof interpretation.entities?.date === "string" ? interpretation.entities.date : undefined,
-              status: "PENDING",
-            },
-          };
-
-          await this.deps.caseRepo.applyTransition({
-            caseId: targetCaseId,
-            expectedCaseVersion: fresh.case.version,
-            expectedWorkflowVersion: fresh.workflowInstance.version,
-            status: visualReceipt ? fresh.case.status : "WAITING_USER",
-            context: {
-              workflowType: "BILLING_BALANCE",
-              data: mergedContext,
-            },
-            currentState: visualReceipt ? fresh.workflowInstance.currentState : "WAITING_USER_RECEIPT",
-            expiresAt: null,
-            departmentId: billingDeptId,
-          });
-        }
-
-        if (visualReceipt) {
-          if (this.deps.escalationService) {
-            await this.deps.escalationService.escalateExistingCase({
-              caseId: targetCaseId,
-              reason: "Comprobante de pago adjunto (documento/imagen)",
-              correlationId,
+        if (!canAutoRecord) {
+          if (activeAggregate && activeAggregate.case.workflowType === "SUPPORT_INTERNET") {
+            await this.deps.caseRepo.applyTransition({
+              caseId: activeAggregate.case.id,
+              expectedCaseVersion: activeAggregate.case.version,
+              expectedWorkflowVersion: activeAggregate.workflowInstance.version,
+              status: "COMPLETED",
+              context: activeAggregate.case.context,
+              currentState: "CLOSED_PENDING_PAYMENT",
+              expiresAt: null,
             });
           }
 
-          await this.deps.caseRepo.setAutomationEnabled(targetCaseId, false, {
-            reason: "PAYMENT_RECEIPT_ESCALATED",
-          });
-          await this.deps.conversationRepo.setActiveCaseId(conversationId, targetCaseId);
-
-          const amountFromEntities = typeof interpretation.entities?.amount === "number" ? interpretation.entities.amount : undefined;
-          const amountFromTextMatch = text.match(/\$\s*(\d+[\.,]\d{2})|\b(\d+[\.,]\d{2})\b/);
-          const textAmountRaw = amountFromTextMatch ? (amountFromTextMatch[1] ?? amountFromTextMatch[2])?.replace(',', '.') : undefined;
-          const textAmount = textAmountRaw && Number.isFinite(Number(textAmountRaw)) ? Number(textAmountRaw) : undefined;
-          const rawAmount = amountFromEntities ?? textAmount ?? (inheritedContext.balance as { amount?: number; debt?: number } | undefined)?.amount;
-          const amountFormatted =
-            typeof rawAmount === "number" && Number.isFinite(rawAmount)
-              ? '$' + rawAmount.toFixed(2).replace('.', ',')
-              : null;
-
-          const amountStr = amountFormatted ? 'de ' + amountFormatted + ' ' : '';
-          const replyMessage =
-            ('¡Recibido, gracias! 🙌 Estamos verificando tu comprobante de pago ' + amountStr + 'y te confirmamos por aquí mismo en cuanto quede listo. ¡Gracias por tu confianza!').replace("  ", " ");
-
-          await this.deliverFixedReply({
-            conversationId,
-            correlationId,
-            body: replyMessage,
-            log,
-          });
-          return;
-        } else {
-          // Circuit breaker: si el bot ya había solicitado foto/comprobante de pago en el turno anterior,
-          // no insistir por segunda vez consecutiva con la misma plantilla: derivar a cartera para atención personalizada
-          const lastOutbound = [...chronologicalHistory]
-            .reverse()
-            .find((m) => m.direction === "outbound" && (m.author === "ai" || m.author === "system"));
-          const alreadyRequestedReceipt =
-            lastOutbound !== undefined &&
-            lastOutbound.body.includes("comprobante de transferencia o depósito");
-
-          if (alreadyRequestedReceipt) {
-            log.warn(
-              { conversationId, customerText: text.slice(0, 60) },
-              "Circuit breaker: cliente respondió tras solicitud de comprobante sin adjuntarlo; escalando a asesor de cartera",
-            );
-            await this.deps.caseRepo.setAutomationEnabled(targetCaseId, false, {
-              reason: "PAYMENT_RECEIPT_ASSISTANCE_REQUIRED",
+          if (visualReceipt) {
+            await this.escalateVisualPaymentReceipt({
+              targetCaseId,
+              conversationId,
+              correlationId,
+              interpretation,
+              inheritedContext,
+              text,
+              log,
             });
-            let customerMessage =
-              "Entendido. Te comunico con un asesor de nuestro equipo de cartera para ayudarte a validar y registrar tu pago directamente.";
-            if (this.deps.escalationService) {
-              const res = await this.deps.escalationService.escalateExistingCase({
+            return;
+          } else {
+            const billingDeptId = await this.deps.departmentResolver.resolveDepartmentId(
+              "BILLING_BALANCE",
+              interpretation.intent,
+            );
+            const billingDeptSlug = billingDeptId
+              ? this.deps.departmentResolver.getDepartmentSlug(billingDeptId)
+              : null;
+            log.info(
+              { departmentId: billingDeptId, departmentSlug: billingDeptSlug },
+              `Pago reportado sin comprobante visual: solicitando foto en departamento de cartera/pagos (ID: ${billingDeptId ?? "desconocido"})`,
+            );
+
+            const fresh = await this.deps.caseRepo.findById(targetCaseId);
+            if (fresh) {
+              const rawBalance = inheritedContext.balance as Record<string, unknown> | undefined;
+              const inheritedClient = (inheritedContext as { client?: { nationalId: string; fullName: string } }).client;
+              const entityNationalId =
+                typeof interpretation.entities?.nationalId === "string" &&
+                interpretation.entities.nationalId.trim() !== ""
+                  ? normalizeNationalId(interpretation.entities.nationalId)
+                  : undefined;
+              const mergedContext: BillingBalanceContext = {
+                purpose: "record_payment",
+                client: entityNationalId
+                  ? { nationalId: entityNationalId, fullName: inheritedClient?.fullName ?? "" }
+                  : inheritedClient,
+                balance: {
+                  hasDebt: true,
+                  amount:
+                    typeof rawBalance?.amount === "number"
+                      ? rawBalance.amount
+                      : typeof rawBalance?.debt === "number"
+                        ? rawBalance.debt
+                        : undefined,
+                },
+                payment: {
+                  amount:
+                    typeof interpretation.entities?.amount === "number"
+                      ? interpretation.entities.amount
+                      : undefined,
+                  reference:
+                    typeof interpretation.entities?.reference === "string"
+                      ? interpretation.entities.reference
+                      : undefined,
+                  date:
+                    typeof interpretation.entities?.date === "string"
+                      ? interpretation.entities.date
+                      : undefined,
+                  status: "PENDING",
+                },
+              };
+
+              await this.deps.caseRepo.applyTransition({
                 caseId: targetCaseId,
-                reason: "Cliente requiere asistencia para validar comprobante/pago",
-                correlationId,
+                expectedCaseVersion: fresh.case.version,
+                expectedWorkflowVersion: fresh.workflowInstance.version,
+                status: "WAITING_USER",
+                context: {
+                  workflowType: "BILLING_BALANCE",
+                  data: mergedContext,
+                },
+                currentState: "WAITING_USER_RECEIPT",
+                expiresAt: null,
+                departmentId: billingDeptId,
               });
-              if (res.customerMessage) customerMessage = res.customerMessage;
             }
+
+            // Circuit breaker: si el bot ya había solicitado foto/comprobante de pago en el turno anterior,
+            // no insistir por segunda vez consecutiva con la misma plantilla: derivar a cartera para atención personalizada
+            const lastOutbound = [...chronologicalHistory]
+              .reverse()
+              .find((m) => m.direction === "outbound" && (m.author === "ai" || m.author === "system"));
+            const alreadyRequestedReceipt =
+              lastOutbound !== undefined &&
+              lastOutbound.body.includes("comprobante de transferencia o depósito");
+
+            if (alreadyRequestedReceipt) {
+              log.warn(
+                { conversationId, customerText: text.slice(0, 60) },
+                "Circuit breaker: cliente respondió tras solicitud de comprobante sin adjuntarlo; escalando a asesor de cartera",
+              );
+              await this.deps.caseRepo.setAutomationEnabled(targetCaseId, false, {
+                reason: "PAYMENT_RECEIPT_ASSISTANCE_REQUIRED",
+              });
+              let customerMessage =
+                "Entendido. Te comunico con un asesor de nuestro equipo de cartera para ayudarte a validar y registrar tu pago directamente.";
+              if (this.deps.escalationService) {
+                const res = await this.deps.escalationService.escalateExistingCase({
+                  caseId: targetCaseId,
+                  reason: "Cliente requiere asistencia para validar comprobante/pago",
+                  correlationId,
+                });
+                if (res.customerMessage) customerMessage = res.customerMessage;
+              }
+              await this.deliverFixedReply({
+                conversationId,
+                correlationId,
+                body: customerMessage,
+                log,
+              });
+              return;
+            }
+
+            // NO hay comprobante visual adjunto: no mentir diciendo que se recibió el comprobante
+            await this.deps.caseRepo.appendEvent(targetCaseId, "WAITING_USER", {
+              nextState: "WAITING_USER_RECEIPT",
+              missingFields: ["amount", "reference"],
+              waitingAttempts: 0,
+            });
+            const replyMessage =
+              "Para poder verificar y registrar tu pago en el sistema, por favor envíanos una foto o captura del comprobante de transferencia o depósito bancario.";
             await this.deliverFixedReply({
               conversationId,
               correlationId,
-              body: customerMessage,
+              body: replyMessage,
               log,
             });
             return;
           }
-
-          // NO hay comprobante visual adjunto: no mentir diciendo que se recibió el comprobante
-          await this.deps.caseRepo.appendEvent(targetCaseId, "WAITING_USER", {
-            nextState: "WAITING_USER_RECEIPT",
-            missingFields: ["amount", "reference"],
-            waitingAttempts: 0,
-          });
-          const replyMessage =
-            "Para poder verificar y registrar tu pago en el sistema, por favor envíanos una foto o captura del comprobante de transferencia o depósito bancario.";
-          await this.deliverFixedReply({
-            conversationId,
-            correlationId,
-            body: replyMessage,
-            log,
-          });
-          return;
-        }
         }
       }
 
@@ -1670,6 +1848,147 @@ export class ProcessBufferedMessagesUseCase {
       conversationId,
       correlationId,
       body: customerMessage,
+      log,
+    });
+  }
+
+  private async escalateVisualPaymentReceipt(input: {
+    targetCaseId: string;
+    conversationId: string;
+    correlationId: string;
+    interpretation: Interpretation;
+    inheritedContext: Record<string, unknown>;
+    text: string;
+    log: Logger;
+  }): Promise<void> {
+    const {
+      targetCaseId,
+      conversationId,
+      correlationId,
+      interpretation,
+      inheritedContext,
+      text,
+      log,
+    } = input;
+
+    const billingDeptId = await this.deps.departmentResolver.resolveDepartmentId(
+      "BILLING_BALANCE",
+      interpretation.intent,
+    );
+    const billingDeptSlug = billingDeptId
+      ? this.deps.departmentResolver.getDepartmentSlug(billingDeptId)
+      : null;
+    log.info(
+      { caseId: targetCaseId, departmentId: billingDeptId, departmentSlug: billingDeptSlug },
+      `Comprobante visual recibido: derivando a Facturación/Cartera para validación humana (ID: ${billingDeptId ?? "desconocido"})`,
+    );
+
+    const fresh = await this.deps.caseRepo.findById(targetCaseId);
+    if (fresh) {
+      const existingData =
+        fresh.case.context.workflowType === "BILLING_BALANCE" ? fresh.case.context.data : {};
+      const rawBalance = inheritedContext.balance as Record<string, unknown> | undefined;
+      const inheritedClient =
+        existingData.client ??
+        (inheritedContext as { client?: { nationalId: string; fullName: string } }).client;
+      const entityNationalId =
+        typeof interpretation.entities?.nationalId === "string" &&
+        interpretation.entities.nationalId.trim() !== ""
+          ? normalizeNationalId(interpretation.entities.nationalId)
+          : undefined;
+      const resolvedClient = entityNationalId
+        ? { nationalId: entityNationalId, fullName: inheritedClient?.fullName ?? "" }
+        : inheritedClient;
+
+      const mergedContext: BillingBalanceContext = {
+        ...existingData,
+        purpose: "record_payment",
+        client: resolvedClient,
+        balance: existingData.balance ?? {
+          hasDebt: true,
+          amount:
+            typeof rawBalance?.amount === "number"
+              ? rawBalance.amount
+              : typeof rawBalance?.debt === "number"
+                ? rawBalance.debt
+                : undefined,
+        },
+        payment: {
+          ...existingData.payment,
+          amount:
+            typeof interpretation.entities?.amount === "number"
+              ? interpretation.entities.amount
+              : existingData.payment?.amount,
+          reference:
+            typeof interpretation.entities?.reference === "string"
+              ? interpretation.entities.reference
+              : existingData.payment?.reference,
+          date:
+            typeof interpretation.entities?.date === "string"
+              ? interpretation.entities.date
+              : existingData.payment?.date,
+          status: "PENDING",
+        },
+      };
+
+      await this.deps.caseRepo.applyTransition({
+        caseId: targetCaseId,
+        expectedCaseVersion: fresh.case.version,
+        expectedWorkflowVersion: fresh.workflowInstance.version,
+        status: fresh.case.status,
+        context: {
+          workflowType: "BILLING_BALANCE",
+          data: mergedContext,
+        },
+        currentState: fresh.workflowInstance.currentState,
+        expiresAt: null,
+        departmentId: billingDeptId,
+      });
+    }
+
+    if (this.deps.escalationService) {
+      await this.deps.escalationService.escalateExistingCase({
+        caseId: targetCaseId,
+        reason: "Comprobante de pago adjunto (documento/imagen)",
+        correlationId,
+      });
+    }
+
+    await this.deps.caseRepo.setAutomationEnabled(targetCaseId, false, {
+      reason: "PAYMENT_RECEIPT_ESCALATED",
+    });
+    await this.deps.conversationRepo.setActiveCaseId(conversationId, targetCaseId);
+
+    const amountFromEntities =
+      typeof interpretation.entities?.amount === "number"
+        ? interpretation.entities.amount
+        : undefined;
+    const amountFromTextMatch = text.match(/\$\s*(\d+[\.,]\d{2})|\b(\d+[\.,]\d{2})\b/);
+    const textAmountRaw = amountFromTextMatch
+      ? (amountFromTextMatch[1] ?? amountFromTextMatch[2])?.replace(",", ".")
+      : undefined;
+    const textAmount =
+      textAmountRaw && Number.isFinite(Number(textAmountRaw)) ? Number(textAmountRaw) : undefined;
+    const rawAmount =
+      amountFromEntities ??
+      textAmount ??
+      (inheritedContext.balance as { amount?: number; debt?: number } | undefined)?.amount;
+    const amountFormatted =
+      typeof rawAmount === "number" && Number.isFinite(rawAmount)
+        ? "$" + rawAmount.toFixed(2).replace(".", ",")
+        : null;
+
+    const amountStr = amountFormatted ? "de " + amountFormatted + " " : "";
+    const replyMessage = (
+      "¡Recibido, gracias! 🙌 Estamos verificando tu comprobante de pago " +
+      amountStr +
+      "y te confirmamos por aquí mismo en cuanto quede listo. ¡Gracias por tu confianza!"
+    ).replace("  ", " ");
+
+    await this.deliverFixedReply({
+      conversationId,
+      correlationId,
+      body: replyMessage,
       log,
     });
   }

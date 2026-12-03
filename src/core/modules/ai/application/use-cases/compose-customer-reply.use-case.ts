@@ -45,6 +45,12 @@ export class ComposeCustomerReplyUseCase {
         return fallbackMessage;
       }
       const cleaned = cleanResidualPlaceholders(composed);
+      if (
+        input.stepOutcome?.action === "CLOSING_ACKNOWLEDGMENT" &&
+        hasForbiddenClosingConfirmation(cleaned)
+      ) {
+        return fallbackMessage;
+      }
       return cleaned.length > 0 ? cleaned : fallbackMessage;
     } catch {
       return fallbackMessage;
@@ -96,6 +102,23 @@ function looksLikeRawJson(text: string): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * Guardrail determinista: en una despedida (CLOSING_ACKNOWLEDGMENT) la IA nunca debe
+ * confirmar registros de pago, saldos al día ni reparaciones/reconexiones, para evitar
+ * repetir información de casos cerrados previos o confundir al cliente.
+ */
+function hasForbiddenClosingConfirmation(text: string): boolean {
+  const normalized = text
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "");
+  return (
+    /\b(tu\s+pago|pago\s+ha\s+sido|pago\s+fue|pago\s+qued[oa]|registrado\s+correctamente|comprobante\s+(?:fue|ha\s+sido)\s+registrado|ponerte\s+al\s+dia|saldo\s+(?:esta\s+)?al\s+dia|sin\s+(?:deuda|saldo\s+pendiente)|servicio\s+(?:ya\s+)?(?:esta|quedo)\s+(?:activo|restablecido|funcionando))\b/i.test(
+      normalized,
+    )
+  );
 }
 
 function formatAmount(value: unknown): string | null {

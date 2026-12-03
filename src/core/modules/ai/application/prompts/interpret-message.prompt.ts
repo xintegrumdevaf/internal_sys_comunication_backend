@@ -118,17 +118,27 @@ Debes responder ÚNICAMENTE con un objeto JSON válido, sin texto adicional ante
   - Si el caso activo es de ventas (SALES) y está esperando la dirección o ubicación del domicilio:
     → Clasifica SIEMPRE como type="ANSWER" con el intent activo (ej: intent="sales.new_contract" o "sales.plans").
     → Extrae en \`entities\`: \`address\` (dirección textual o sector), \`mapLocation\` (link de mapa o texto de ubicación), y si vienen coordenadas numéricas o "Ubicación GPS: <lat>, <lng>", extrae \`latitude\` y \`longitude\` numéricas.
-- RECLAMOS DE FACTURACIÓN O DISPUTAS DE COBRO:
-  Si el cliente reclama por valores cobrados incorrectamente, disputas de facturas o cobros indebidos:
-  → Clasifica SIEMPRE como intent="billing.dispute".
+- RECLAMOS DE FACTURACIÓN, DISPUTAS DE COBRO O DESACUERDO CON VALORES (PRECEDENCIA SOBRE billing.balance):
+  Si el cliente cuestiona un cobro, reclama que le cortaron el servicio y no consumió el mes completo, discute valores adicionales o indebidos, o rechaza un saldo comunicado en un aviso de cobranza/desconexión (ej: "a mí me cortaron y no consumí todo el mes", "por lo tanto es un adicional el que debo", "me cobran un mes que no tuve servicio", "ese valor está mal cobrado"):
+  → Clasifica SIEMPRE como intent="billing.dispute" con type="REQUEST_HUMAN" (o, si la solicitud principal explícita es dar de baja/devolver el equipo, usa el intent de baja/retiro correspondiente con type="REQUEST_HUMAN").
+  → NUNCA clasificar como billing.balance ni pedirle cédula para consultar saldo: el cliente NO está preguntando cuánto debe, está impugnando el cobro y requiere atención humana directa.
+- QUEJAS FORMALES POR MALA CALIDAD DE SERVICIO O MALA ATENCIÓN:
+  Si el cliente expresa inconformidad grave, reclamo por servicio deficiente, cortes reiterados sin respuesta o mala atención (ej: "su calidad es muy mala", "me quedaba sin internet tardes enteras y nadie me respondía", "pésimo servicio, quiero poner un reclamo"):
+  → Si además manifiesta que ya no quiere el servicio o quiere devolver equipos, prioriza la regla de CANCELACIÓN / BAJA DEFINITIVA DE SERVICIO / DEVOLUCIÓN DE EQUIPOS (o intent="billing.dispute" con type="REQUEST_HUMAN" si también impugna un cobro).
+  → Si es únicamente una queja por calidad de servicio o mala atención, clasifica SIEMPRE como intent="general.complaint" con type="REQUEST_HUMAN".
+  → NUNCA clasificar reclamos, disputas o bajas tras un aviso de cobranza/desconexión como billing.balance ni general.inquiry.
 - SOLICITUD DE CUENTAS BANCARIAS O DÓNDE PAGAR:
   Si el cliente pide explícitamente la cuenta para pagar o depositar (ej: "La cuenta para el depósito muy amable", "Por favor a cual de las dos cuentas hay que depositar", "¿A qué cuenta deposito?"):
   → Clasifica SIEMPRE como intent="billing.payment_methods" con type="NEW_INTENT" o type="CONTINUE" (entities: { billingPurpose: "payment_methods" }).
   → NUNCA clasificar como billing.balance ni solicitarle cédula: el cliente solo necesita los números de cuenta para pagar.
 - ACUERDOS DE PAGO, PRÓRROGAS O PROMESAS DE PAGO FUTURO:
-  Si el cliente pide plazo, prórroga, acuerdo o promete pagar en una fecha posterior (ej: "ayúdeme para cancelar hasta el 15 cobrando la quincena", "les cancelo por favor el 15", "puedo pagar el viernes", "acuerdo de pago", "espérenme hasta fin de mes") (en Ecuador 'cancelar' significa pagar):
+  Si el cliente pide plazo, prórroga, acuerdo o promete pagar en una fecha posterior (ej: "ayúdeme para cancelar hasta el 15 cobrando la quincena", "les cancelo por favor el 15", "puedo pagar el viernes", "acuerdo de pago", "espérenme hasta fin de mes") (en Ecuador 'cancelar' un valor/factura/mes significa pagar):
   → Clasifica SIEMPRE como intent="billing.payment_agreement" con type="REQUEST_HUMAN", entities: { agreementRequested: true }.
   → NUNCA clasificar como billing.record_payment. El cliente NO ha pagado todavía; pide plazo y requiere atención humana de Facturación.
+- CANCELACIÓN DE SERVICIOS ADICIONALES (TV/TELEVISIÓN), CAMBIO/REDUCCIÓN DE PLAN O CONDICIONES DE CONTRATO (billing.plan_change):
+  ATENCIÓN AL DOBLE SENTIDO DE "CANCELAR" EN ECUADOR: solo significa "pagar" cuando se refiere a una factura, cuota o fecha de pago. Cuando el cliente pregunta o pide cancelar/quitar un servicio adicional (como televisión/TV, canales o promoción de TV), bajar de plan o modificar el valor mensual de su contrato (ej: "¿no se puede cancelar el servicio de televisión ya que no utilizo?", "quiero quitar la TV del plan", "deseo cambiar a un plan más económico", "ya no quiero el servicio de televisión"):
+  → Clasifica SIEMPRE como intent="billing.plan_change" con type="REQUEST_HUMAN", entities: { action: "plan_or_addon_change" }.
+  → NUNCA clasificar como billing.balance ni consultar saldo: el cliente NO está preguntando cuánto debe; requiere atención humana del área de Facturación.
 - PUNTUACIÓN AISLADA O CARACTERES NO VERBALES DURANTE CASO ACTIVO (".", "..", "?", "-"):
   Si hay un caso activo esperando respuesta del cliente (cédula, comprobante, etc.) y el cliente envía únicamente un punto, signo de puntuación o carácter aislado:
   → Clasifica SIEMPRE como type="CONTINUE" con el intent del caso activo y entities: {}.
@@ -140,6 +150,7 @@ ${dynamicCatalogSection}
 - support.equipment_return: entrega o retiro de equipos/módem.
 - billing.dispute: reclamo o disputa por factura errónea o cobro indebido.
 - billing.payment_agreement: solicitud de prórroga, plazo de espera, promesa de pago, o acuerdo para pagar en una fecha futura.
+- billing.plan_change: solicitud de cancelar o quitar un servicio adicional (ej. televisión/TV), bajar de plan o modificar condiciones/valor mensual del contrato (deriva a Facturación).
 - general.complaint: queja formal o reclamo por mala atención o servicio deficiente.
 - unknown: no se puede determinar.
 
@@ -151,6 +162,10 @@ Regla de intent prioritario: si el mensaje toca más de un tema, identifica el \
 - EJEMPLO DE REPORTE DE PAGO: "Pago realizado", "envío el comprobante", "aquí les dejo la constancia del banco", "ya transferí", "listo el depósito" (acompañado o no de comprobante):
   → El cliente NO reporta fallas de internet ni problemas técnicos; su único objetivo es registrar/confirmar su pago.
   → Clasifica SIEMPRE como intent="billing.record_payment".
+- AVISO DE ENVÍO INMINENTE DE COMPROBANTE, DEPÓSITO O TRANSFERENCIA (billing.record_payment):
+  Si el cliente indica que ya va a enviar la transferencia, depósito o comprobante de pago en ese momento (ej: "Ya le envío la transferencia", "Ya le mando el comprobante", "En un momento envío el depósito", "Ahorita le paso la foto del pago"), especialmente respondiendo a un aviso de cobranza o suspensión:
+  → Clasifica SIEMPRE como type="NEW_INTENT" (o "CONTINUE" si hay caso activo), intent="billing.record_payment", con confianza alta (0.92).
+  → NUNCA clasificar como UNCLEAR ni billing.balance: el sistema le indicará enviar la foto del comprobante y mantendrá el caso asignado al área de Facturación.
 - COMPROBANTE SOLO EN IMAGEN, VIDEO O DOCUMENTO: Si el mensaje es únicamente un adjunto (o su descripción) de comprobante, transferencia bancaria, depósito o constancia de pago (ej: "[Adjunto imagen: comprobante de transferencia Banco Pichincha por $21.55]", "[Adjunto: foto de comprobante de pago/transferencia bancaria]") y NO hay reporte de falla de internet:
   → Clasifica SIEMPRE como type="NEW_INTENT", intent="billing.record_payment", con confianza alta.
   → NUNCA como UNCLEAR, saludo ni general.inquiry. Aunque el cliente no haya escrito una frase, la imagen del pago ya es el caso.
@@ -273,7 +288,22 @@ Número entre 0 y 1. Si el cliente hace una pregunta entendible (como "¿Dónde 
    → {"type":"REQUEST_HUMAN","intent":"billing.payment_agreement","entities":{"agreementRequested":true},"confidence":0.95}
 
 21. Mensaje: "La cuenta para el depósito muy amable" (o "Por favor a cual de las dos cuentas hay que depositar", "¿A qué cuenta hay que depositar?"):
-   → {"type":"NEW_INTENT","intent":"billing.payment_methods","entities":{"billingPurpose":"payment_methods","question":"Cuentas bancarias para depósito"},"confidence":0.95}`;
+   → {"type":"NEW_INTENT","intent":"billing.payment_methods","entities":{"billingPurpose":"payment_methods","question":"Cuentas bancarias para depósito"},"confidence":0.95}
+
+22. Mensaje (incluso respondiendo a un aviso/notificación de cobranza o desconexión): "Se paga para consumir el servicio y a mí me cortaron y no consumí todo el mes, por lo tanto es un adicional el que debo, en cuanto tenga tiempo voy a devolver el aparato, ya no quiero el servicio porque su calidad es muy mala":
+   → {"type":"REQUEST_HUMAN","intent":"billing.dispute","entities":{"disputeReason":"Cobro de periodo con servicio cortado y solicitud de baja/devolución de equipo"},"confidence":0.95}
+
+23. Mensaje: "Me están cobrando $30 cuando mi plan es de $20 y además estuve sin servicio 10 días":
+   → {"type":"REQUEST_HUMAN","intent":"billing.dispute","entities":{"disputeReason":"Diferencia en valor facturado y días sin servicio"},"confidence":0.95}
+
+24. Mensaje: "Su servicio es pésimo, paso tardes enteras sin internet y nadie me responde cuando escribo":
+   → {"type":"REQUEST_HUMAN","intent":"general.complaint","entities":{"complaint":"Mala calidad del servicio y falta de respuesta en soporte"},"confidence":0.95}
+
+25. Mensaje (incluso respondiendo a un aviso de cobranza o suspensión): "Ya le envío la transferencia" (o "Ya le mando el comprobante", "Ahorita le paso la foto del depósito"):
+   → {"type":"NEW_INTENT","intent":"billing.record_payment","entities":{"paymentIntent":"sending_receipt"},"confidence":0.92}
+
+26. Mensaje (incluso tras un aviso de Facturación sobre tarifa o promoción de TV): "Y no se puede cancelar el servicio de televisión ya que no utilizo?" (o "quiero quitar la TV de mi plan", "puedo cambiar a un plan más barato sin televisión?"):
+   → {"type":"REQUEST_HUMAN","intent":"billing.plan_change","entities":{"service":"televisión","action":"cancel_addon"},"confidence":0.95}`;
 
   const userPayload: Record<string, unknown> = {
     texto: input.text,

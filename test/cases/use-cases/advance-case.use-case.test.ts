@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { AdvanceCaseUseCase } from "../../../src/core/modules/cases/application/use-cases/advance-case.use-case";
 import { WorkflowEngine } from "../../../src/core/modules/cases/application/engine/workflow-engine";
 import { supportInternetWorkflow } from "../../../src/core/modules/cases/application/engine/definitions/support-internet.workflow";
+import { billingBalanceWorkflow } from "../../../src/core/modules/cases/application/engine/definitions/billing-balance.workflow";
 import { CaseRepositoryFake, N8nGatewayFake, WorkflowExecutionRepositoryFake } from "../fakes";
 import { ConversationRepositoryFake } from "../../support/fakes";
 import { silentLogger } from "../../support/silent-logger";
@@ -10,7 +11,7 @@ function buildUseCase(gateway: N8nGatewayFake) {
   const caseRepo = new CaseRepositoryFake();
   const workflowExecutionRepo = new WorkflowExecutionRepositoryFake();
   const conversationRepo = new ConversationRepositoryFake();
-  const engine = new WorkflowEngine([supportInternetWorkflow]);
+  const engine = new WorkflowEngine([supportInternetWorkflow, billingBalanceWorkflow]);
   const advanceCase = new AdvanceCaseUseCase({
     caseRepo,
     workflowExecutionRepo,
@@ -140,6 +141,8 @@ describe("AdvanceCaseUseCase (docs/spec/05_BUILD_PLAN.md Etapa 2 + §13)", () =>
 
     const conversationAfter = await conversationRepo.findById(conversation.id);
     expect(conversationAfter?.activeCaseId).toBeNull();
+    expect(conversationAfter?.status).toBe("resolved");
+    expect(conversationAfter?.unreadCount).toBe(0);
   });
 
   it("completa un caso sin deuda y con diagnostico resuelto cuando hay nationalId", async () => {
@@ -199,6 +202,7 @@ describe("AdvanceCaseUseCase (docs/spec/05_BUILD_PLAN.md Etapa 2 + §13)", () =>
     expect(automation?.enabled).toBe(false);
     const conversationAfter = await conversationRepo.findById(conversation.id);
     expect(conversationAfter?.activeCaseId).toBeNull();
+    expect(conversationAfter?.status).toBe("open");
   });
 
   it("escala de inmediato cuando el usuario expresa hostilidad, groserías o rechazo durante un WaitingStep", async () => {
@@ -375,6 +379,104 @@ describe("AdvanceCaseUseCase (docs/spec/05_BUILD_PLAN.md Etapa 2 + §13)", () =>
     expect(result.outcome.nextState).toBe("WAITING_USER_DIAGNOSTIC");
     const data = result.outcome.context.data as Record<string, unknown>;
     expect((data.contract as { id: string })?.id).toBe("101");
+  });
+
+  it("al completar BILLING_BALANCE (RESPOND_DEBT_WITH_OPTIONS), resuelve la conversación para no dejarla ABIERTA sin caso activo", async () => {
+    const gateway = new N8nGatewayFake({
+      VALIDATE_CLIENT: () => ({
+        success: true,
+        result: {
+          found: true,
+          contractNumbers: 1,
+          contracts: [{ id: "200", name: "Gabriela" }],
+        },
+      }),
+      CHECK_BALANCE: () => ({
+        success: true,
+        result: { hasDebt: true, debt: 16.8 },
+      }),
+    });
+    const { caseRepo, conversationRepo, advanceCase } = buildUseCase(gateway);
+
+    const conversation = conversationRepo.createOpen({ status: "open", unreadCount: 2 });
+    const { case: created } = await caseRepo.create({
+      conversationId: conversation.id,
+      workflowType: "BILLING_BALANCE",
+      departmentId: "dept-billing",
+      context: { workflowType: "BILLING_BALANCE", data: { purpose: "balance" } },
+      initialState: "WAITING_USER_CLIENT",
+      expiresAt: new Date(Date.now() + 86_400_000),
+    });
+    await conversationRepo.setActiveCaseId(conversation.id, created.id);
+
+    const result = await advanceCase.execute({
+      caseId: created.id,
+      correlationId: "corr-billing-debt-resolved",
+      text: "0105997910",
+      entities: { nationalId: "0105997910" },
+    });
+
+    expect(result.case.status).toBe("COMPLETED");
+    const conversationAfter = await conversationRepo.findById(conversation.id);
+    expect(conversationAfter?.activeCaseId).toBeNull();
+    expect(conversationAfter?.status).toBe("resolved");
+    expect(conversationAfter?.unreadCount).toBe(0);
+  });
+
+  it("no marca la conversación como resolved si existe otro caso abierto en atención humana", async () => {
+    const gateway = new N8nGatewayFake({
+      CONTINUE_DIAGNOSTIC: () => ({ success: true, result: { status: "COMPLETED", diagnostic: "OK" } }),
+    });
+    const { caseRepo, conversationRepo, advanceCase } = buildUseCase(gateway);
+
+    const conversation = conversationRepo.createOpen({ status: "open", unreadCount: 1 });
+    const { case: humanCase, workflowInstance: humanWf } = await caseRepo.create({
+      conversationId: conversation.id,
+      workflowType: "BILLING_BALANCE",
+      departmentId: "dept-billing",
+      context: { workflowType: "BILLING_BALANCE", data: {} },
+      initialState: "VALIDATE_CLIENT",
+      expiresAt: null,
+    });
+    await caseRepo.applyTransition({
+      caseId: humanCase.id,
+      expectedCaseVersion: humanCase.version,
+      expectedWorkflowVersion: humanWf.version,
+      status: "HUMAN_ACTIVE",
+      context: humanCase.context,
+      currentState: "VALIDATE_CLIENT",
+      expiresAt: null,
+    });
+
+    const { case: aiCase, workflowInstance: aiWf } = await caseRepo.create({
+      conversationId: conversation.id,
+      workflowType: "SUPPORT_INTERNET",
+      departmentId: "dept-support",
+      context: { workflowType: "SUPPORT_INTERNET", data: { diagnostic: { status: "PENDING", lastQuestion: "¿Luz verde?" } } },
+      initialState: "VALIDATE_CLIENT",
+      expiresAt: new Date(Date.now() + 86_400_000),
+    });
+    await caseRepo.applyTransition({
+      caseId: aiCase.id,
+      expectedCaseVersion: aiCase.version,
+      expectedWorkflowVersion: aiWf.version,
+      status: "WAITING_USER",
+      context: aiCase.context,
+      currentState: "WAITING_USER_DIAGNOSTIC",
+      expiresAt: aiCase.expiresAt,
+    });
+    await conversationRepo.setActiveCaseId(conversation.id, aiCase.id);
+
+    const result = await advanceCase.execute({
+      caseId: aiCase.id,
+      correlationId: "corr-keep-open-human-sibling",
+      text: "si, luz verde",
+      entities: { answer: "si, luz verde" },
+    });
+
+    expect(result.case.status).toBe("COMPLETED");
+    const conversationAfter = await conversationRepo.findById(conversation.id);
+    expect(conversationAfter?.status).toBe("open");
   });
 });
 

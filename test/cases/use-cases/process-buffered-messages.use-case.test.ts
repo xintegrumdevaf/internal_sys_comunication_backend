@@ -2502,4 +2502,453 @@ describe("ProcessBufferedMessagesUseCase (docs/spec/05_BUILD_PLAN.md Etapa 2+5)"
     expect(aiText).not.toContain("no visible aquí");
     expect(aiText).toContain("comprobante válido de Banco Pichincha");
   });
+
+  it("comprobante visual completo en conversación RESUELTA (incluso si el LLM marca isClosing/isThankYou) reabre la conversación y deriva a Facturación sin auto-registrar ni enviar CLOSING_ACKNOWLEDGMENT", async () => {
+    const scenario = buildScenario();
+    const {
+      caseRepo,
+      conversationRepo,
+      messageRepo,
+      whatsappSender,
+      departmentRepo,
+      departmentResolver,
+      arbitrationService,
+      engine,
+      advanceCase,
+      composeReply,
+      transcribeAudio,
+      gateway,
+    } = scenario;
+
+    const billingDept = (await departmentRepo.findBySlug("billing"))!;
+    const conversation = conversationRepo.createOpen({ status: "resolved", activeCaseId: null });
+
+    // Caso previo resuelto el mes pasado
+    await messageRepo.insertOutbound({
+      conversationId: conversation.id,
+      author: "agent",
+      body: "¡Hola Jacqueline! Tu pago ha sido registrado correctamente. ¡Muchas gracias!",
+      status: "sent",
+    });
+
+    const escalatedCalls: Array<{ caseId: string; reason: string }> = [];
+    const escalationServiceMock = {
+      escalateExistingCase: async (input: { caseId: string; reason: string }) => {
+        escalatedCalls.push(input);
+        return {
+          case: {} as never,
+          escalation: {} as never,
+          customerMessage: "¡Recibido!",
+        };
+      },
+      sendToTriage: async () => {
+        throw new Error("no esperado");
+      },
+    };
+
+    // Incluso si el LLM devuelve flags de cortesía/cierre por el historial resuelto
+    const interpretationProvider = new QueuedInterpretationProvider([
+      {
+        type: "CANCEL",
+        intent: "general.inquiry",
+        entities: { isClosing: true, isThankYou: true, isCourtesy: true },
+        confidence: 0.9,
+      },
+    ]);
+
+    const fakeAi = new FakeAIProvider();
+    fakeAi.extractReceiptImpl = async () => ({
+      isReceipt: true,
+      amount: 17.5,
+      reference: "45397019",
+      date: "2026-12-01",
+      description: "comprobante transferencia Banco Pichincha $17.50",
+    });
+
+    const useCase = new ProcessBufferedMessagesUseCase({
+      caseRepo,
+      conversationRepo,
+      messageRepo,
+      whatsappSender,
+      departmentResolver,
+      arbitrationService,
+      interpretationProvider,
+      engine,
+      advanceCase,
+      composeReply,
+      transcribeAudio,
+      extractReceiptData: new ExtractReceiptDataUseCase(fakeAi),
+      escalationService: escalationServiceMock as never,
+      logger: silentLogger,
+    });
+
+    const receiptImg = messageRepo.seedText(
+      conversation.id,
+      "Jacqueline Fernanda Orellana Bustos 1714017066",
+      {
+        type: "image",
+        mediaId: "media-receipt-dic",
+        mimeType: "image/jpeg",
+        caption: "Jacqueline Fernanda Orellana Bustos 1714017066",
+      },
+    );
+
+    await useCase.execute({
+      conversationId: conversation.id,
+      correlationId: "corr-receipt-resolved-conv",
+      messages: [receiptImg],
+    });
+
+    const convAfter = await conversationRepo.findById(conversation.id);
+    expect(convAfter?.status).toBe("open");
+
+    const cases = await caseRepo.listByConversation(conversation.id);
+    expect(cases).toHaveLength(1);
+    expect(cases[0]!.workflowType).toBe("BILLING_BALANCE");
+    expect(cases[0]!.departmentId).toBe(billingDept.id);
+    expect(cases[0]!.context.workflowType).toBe("BILLING_BALANCE");
+    if (cases[0]!.context.workflowType === "BILLING_BALANCE") {
+      expect(cases[0]!.context.data.payment?.amount).toBe(17.5);
+      expect(cases[0]!.context.data.payment?.reference).toBe("45397019");
+      expect(cases[0]!.context.data.payment?.status).toBe("PENDING");
+      expect(cases[0]!.context.data.client?.nationalId).toBe("1714017066");
+    }
+
+    expect(gateway.actionsCalledFor("RECORD_PAYMENT")).toBe(0);
+    expect(escalatedCalls).toHaveLength(1);
+    expect(escalatedCalls[0]?.caseId).toBe(cases[0]!.id);
+    expect(whatsappSender.sent).toHaveLength(1);
+    expect(whatsappSender.sent[0]!.body).toContain("Estamos verificando tu comprobante de pago de $17,50");
+    expect(whatsappSender.sent[0]!.body).not.toContain("ha sido registrado correctamente");
+  });
+
+  it("comprobante visual completo en caso activo WAITING_USER_RECEIPT también deriva a Facturación sin llamar RECORD_PAYMENT (Opción A)", async () => {
+    const scenario = buildScenario();
+    const {
+      caseRepo,
+      conversationRepo,
+      messageRepo,
+      whatsappSender,
+      departmentRepo,
+      departmentResolver,
+      arbitrationService,
+      engine,
+      advanceCase,
+      composeReply,
+      transcribeAudio,
+      gateway,
+    } = scenario;
+
+    const billingDept = departmentRepo.seed({ slug: "facturacion", name: "Facturación" });
+    const conversation = conversationRepo.createOpen({ status: "open" });
+    const { case: existingCase, workflowInstance } = await caseRepo.create({
+      conversationId: conversation.id,
+      workflowType: "BILLING_BALANCE",
+      departmentId: billingDept.id,
+      context: {
+        workflowType: "BILLING_BALANCE",
+        data: { purpose: "record_payment", client: { nationalId: "1714017066", fullName: "Jacqueline" } },
+      },
+      initialState: "WAITING_USER_RECEIPT",
+      expiresAt: new Date(Date.now() + 86_400_000),
+    });
+    await caseRepo.applyTransition({
+      caseId: existingCase.id,
+      expectedCaseVersion: existingCase.version,
+      expectedWorkflowVersion: workflowInstance.version,
+      status: "WAITING_USER",
+      context: existingCase.context,
+      currentState: "WAITING_USER_RECEIPT",
+      expiresAt: existingCase.expiresAt,
+    });
+    await conversationRepo.setActiveCaseId(conversation.id, existingCase.id);
+
+    const escalatedCalls: Array<{ caseId: string; reason: string }> = [];
+    const escalationServiceMock = {
+      escalateExistingCase: async (input: { caseId: string; reason: string }) => {
+        escalatedCalls.push(input);
+        return { case: {} as never, escalation: {} as never, customerMessage: "¡Recibido!" };
+      },
+      sendToTriage: async () => {
+        throw new Error("no esperado");
+      },
+    };
+
+    const fakeAi = new FakeAIProvider();
+    fakeAi.extractReceiptImpl = async () => ({
+      isReceipt: true,
+      amount: 17.5,
+      reference: "45397019",
+      date: "2026-12-01",
+    });
+
+    const useCase = new ProcessBufferedMessagesUseCase({
+      caseRepo,
+      conversationRepo,
+      messageRepo,
+      whatsappSender,
+      departmentResolver,
+      arbitrationService,
+      interpretationProvider: new QueuedInterpretationProvider([
+        {
+          type: "ANSWER",
+          intent: "billing.record_payment",
+          entities: {},
+          confidence: 0.95,
+        },
+      ]),
+      engine,
+      advanceCase,
+      composeReply,
+      transcribeAudio,
+      extractReceiptData: new ExtractReceiptDataUseCase(fakeAi),
+      escalationService: escalationServiceMock as never,
+      logger: silentLogger,
+    });
+
+    const receiptImg = messageRepo.seedText(conversation.id, "", {
+      type: "image",
+      mediaId: "media-receipt-active",
+      mimeType: "image/jpeg",
+    });
+
+    await useCase.execute({
+      conversationId: conversation.id,
+      correlationId: "corr-receipt-active-case",
+      messages: [receiptImg],
+    });
+
+    expect(gateway.actionsCalledFor("RECORD_PAYMENT")).toBe(0);
+    expect(escalatedCalls).toHaveLength(1);
+    expect(escalatedCalls[0]?.caseId).toBe(existingCase.id);
+    expect(whatsappSender.sent).toHaveLength(1);
+    expect(whatsappSender.sent[0]!.body).toContain("Estamos verificando tu comprobante de pago de $17,50");
+  });
+
+  it("saludo de apertura ('Buenos días') en conversación resuelta recientemente reabre la conversación aunque el NLU marque isCourtesy/CANCEL", async () => {
+    const scenario = buildScenario();
+    const {
+      caseRepo,
+      conversationRepo,
+      messageRepo,
+      whatsappSender,
+      departmentResolver,
+      arbitrationService,
+      engine,
+      advanceCase,
+      composeReply,
+      transcribeAudio,
+      extractReceiptData,
+    } = scenario;
+
+    const conversation = conversationRepo.createOpen({ status: "resolved" });
+    const { case: prevCase } = await caseRepo.create({
+      conversationId: conversation.id,
+      workflowType: "BILLING_BALANCE",
+      departmentId: null,
+      context: { workflowType: "BILLING_BALANCE", data: {} },
+      initialState: "VALIDATE_CLIENT",
+      expiresAt: null,
+    });
+    await caseRepo.applyTransition({
+      caseId: prevCase.id,
+      expectedCaseVersion: prevCase.version,
+      expectedWorkflowVersion: 1,
+      status: "COMPLETED",
+      context: { ...prevCase.context, closeReason: "RESOLVED" },
+      currentState: "COMPLETED",
+      expiresAt: null,
+    });
+    await conversationRepo.setActiveCaseId(conversation.id, null);
+
+    const useCase = new ProcessBufferedMessagesUseCase({
+      caseRepo,
+      conversationRepo,
+      messageRepo,
+      whatsappSender,
+      departmentResolver,
+      arbitrationService,
+      interpretationProvider: new QueuedInterpretationProvider([
+        {
+          type: "CANCEL",
+          intent: "general.inquiry",
+          entities: { isClosing: true, isCourtesy: true },
+          confidence: 0.9,
+        },
+      ]),
+      engine,
+      advanceCase,
+      composeReply,
+      transcribeAudio,
+      extractReceiptData,
+      logger: silentLogger,
+    });
+
+    const greetingMsg = messageRepo.seedText(conversation.id, "Buenos días");
+    await useCase.execute({
+      conversationId: conversation.id,
+      correlationId: "corr-greeting-reopens-recent-close",
+      messages: [greetingMsg],
+    });
+
+    const updatedConv = await conversationRepo.findById(conversation.id);
+    expect(updatedConv?.status).toBe("open");
+    expect(whatsappSender.sent).toHaveLength(1);
+    expect(whatsappSender.sent[0]!.body).not.toContain("¡Con mucho gusto!");
+  });
+
+  it("reporte de envío de pago con 'gracias' en conversación resuelta reabre y solicita comprobante sin confirmar pago", async () => {
+    const scenario = buildScenario();
+    const {
+      caseRepo,
+      conversationRepo,
+      messageRepo,
+      whatsappSender,
+      departmentResolver,
+      arbitrationService,
+      engine,
+      advanceCase,
+      composeReply,
+      transcribeAudio,
+      extractReceiptData,
+    } = scenario;
+
+    const conversation = conversationRepo.createOpen({ status: "resolved" });
+    const { case: prevCase } = await caseRepo.create({
+      conversationId: conversation.id,
+      workflowType: "BILLING_BALANCE",
+      departmentId: null,
+      context: { workflowType: "BILLING_BALANCE", data: {} },
+      initialState: "VALIDATE_CLIENT",
+      expiresAt: null,
+    });
+    await caseRepo.applyTransition({
+      caseId: prevCase.id,
+      expectedCaseVersion: prevCase.version,
+      expectedWorkflowVersion: 1,
+      status: "COMPLETED",
+      context: { ...prevCase.context, closeReason: "RESOLVED" },
+      currentState: "COMPLETED",
+      expiresAt: null,
+    });
+    await conversationRepo.setActiveCaseId(conversation.id, null);
+
+    const useCase = new ProcessBufferedMessagesUseCase({
+      caseRepo,
+      conversationRepo,
+      messageRepo,
+      whatsappSender,
+      departmentResolver,
+      arbitrationService,
+      interpretationProvider: new QueuedInterpretationProvider([
+        {
+          type: "CANCEL",
+          intent: "general.inquiry",
+          entities: { isClosing: true, isThankYou: true, isCourtesy: true },
+          confidence: 0.95,
+        },
+      ]),
+      engine,
+      advanceCase,
+      composeReply,
+      transcribeAudio,
+      extractReceiptData,
+      logger: silentLogger,
+    });
+
+    const msg = messageRepo.seedText(
+      conversation.id,
+      "Buenos días ahí le envío el pago del internet gracias",
+    );
+    await useCase.execute({
+      conversationId: conversation.id,
+      correlationId: "corr-payment-intent-with-thanks",
+      messages: [msg],
+    });
+
+    const updatedConv = await conversationRepo.findById(conversation.id);
+    expect(updatedConv?.status).toBe("open");
+    const cases = await caseRepo.listByConversation(conversation.id);
+    const activeBilling = cases.find((c) => c.status === "WAITING_USER");
+    expect(activeBilling).toBeDefined();
+    expect(activeBilling?.workflowType).toBe("BILLING_BALANCE");
+    expect(whatsappSender.sent).toHaveLength(1);
+    expect(whatsappSender.sent[0]!.body).toContain("comprobante");
+    expect(whatsappSender.sent[0]!.body).not.toContain("pago ha sido registrado");
+  });
+
+  it("'bueno gracias' tras cierre reciente mantiene la conversación resuelta, envía despedida y limpia no leídos", async () => {
+    const scenario = buildScenario();
+    const {
+      caseRepo,
+      conversationRepo,
+      messageRepo,
+      whatsappSender,
+      departmentResolver,
+      arbitrationService,
+      engine,
+      advanceCase,
+      composeReply,
+      transcribeAudio,
+      extractReceiptData,
+    } = scenario;
+
+    const conversation = conversationRepo.createOpen({ status: "resolved" });
+    await conversationRepo.incrementUnreadCount(conversation.id);
+    const { case: prevCase } = await caseRepo.create({
+      conversationId: conversation.id,
+      workflowType: "BILLING_BALANCE",
+      departmentId: null,
+      context: { workflowType: "BILLING_BALANCE", data: {} },
+      initialState: "VALIDATE_CLIENT",
+      expiresAt: null,
+    });
+    await caseRepo.applyTransition({
+      caseId: prevCase.id,
+      expectedCaseVersion: prevCase.version,
+      expectedWorkflowVersion: 1,
+      status: "COMPLETED",
+      context: { ...prevCase.context, closeReason: "RESOLVED" },
+      currentState: "COMPLETED",
+      expiresAt: null,
+    });
+    await conversationRepo.setActiveCaseId(conversation.id, null);
+
+    const useCase = new ProcessBufferedMessagesUseCase({
+      caseRepo,
+      conversationRepo,
+      messageRepo,
+      whatsappSender,
+      departmentResolver,
+      arbitrationService,
+      interpretationProvider: new QueuedInterpretationProvider([
+        {
+          type: "CANCEL",
+          intent: "general.inquiry",
+          entities: { isClosing: true, isThankYou: true, isCourtesy: true },
+          confidence: 0.95,
+        },
+      ]),
+      engine,
+      advanceCase,
+      composeReply,
+      transcribeAudio,
+      extractReceiptData,
+      logger: silentLogger,
+    });
+
+    const msg = messageRepo.seedText(conversation.id, "bueno gracias");
+    await useCase.execute({
+      conversationId: conversation.id,
+      correlationId: "corr-bueno-gracias-recent-close",
+      messages: [msg],
+    });
+
+    const updatedConv = await conversationRepo.findById(conversation.id);
+    expect(updatedConv?.status).toBe("resolved");
+    expect(updatedConv?.unreadCount).toBe(0);
+    expect(whatsappSender.sent).toHaveLength(1);
+    expect(whatsappSender.sent[0]!.body).toContain("¡Con mucho gusto!");
+    expect(await caseRepo.listByConversation(conversation.id)).toHaveLength(1);
+  });
 });

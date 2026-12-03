@@ -74,6 +74,11 @@ export const INTENT_CATALOG = [
     description: "solicitud de prórroga, acuerdo de pago, espera o promesa de pago para una fecha posterior",
   },
   {
+    intent: "billing.plan_change",
+    workflowType: null,
+    description: "solicitud de cancelar o quitar servicios adicionales (ej. televisión/TV), bajar de plan, o consultar modificaciones en el valor mensual/promociones del contrato",
+  },
+  {
     intent: "general.complaint",
     workflowType: null,
     description: "queja formal por mala atención o inconformidad grave",
