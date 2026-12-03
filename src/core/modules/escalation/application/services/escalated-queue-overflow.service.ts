@@ -108,6 +108,7 @@ export class EscalatedQueueOverflowService {
     let found = false;
     for (const agent of allAgents) {
       if (!agent.active || !agent.autoAssignEnabled) continue;
+      if (agent.availabilityStatus === "paused" || agent.availabilityStatus === "offline") continue;
       if (agent.role !== "agent" && agent.role !== "manager") continue;
       if (this.deps.broadcaster && !this.deps.broadcaster.isUserConnected(agent.id)) {
         continue;
@@ -143,6 +144,7 @@ export class EscalatedQueueOverflowService {
   ): Promise<Agent | null> {
     const connectedManagers = allAgents.filter((a) => {
       if (!a.active || !a.autoAssignEnabled) return false;
+      if (a.availabilityStatus === "paused" || a.availabilityStatus === "offline") return false;
       if (a.role !== "manager") return false;
       if (this.deps.broadcaster && !this.deps.broadcaster.isUserConnected(a.id)) {
         return false;

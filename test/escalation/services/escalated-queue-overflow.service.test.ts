@@ -294,4 +294,46 @@ describe("EscalatedQueueOverflowService", () => {
     expect(unchanged?.case.departmentId).toBe(generalDept.id);
     expect(unchanged?.case.status).toBe("ESCALATED");
   });
+
+  it("NO asigna a supervisión ni agentes si están en pausa o fuera de línea; mantiene el caso en la cola del departamento", async () => {
+    const h = createHarness();
+    const trasladosDept = h.departmentRepo.seed({
+      slug: "traslados",
+      name: "Traslados",
+    });
+
+    const pausedManager = h.agentRepo.seed({
+      name: "Adriana Pausa",
+      email: "adriana@isp.local",
+      role: "manager",
+      primaryDepartmentId: trasladosDept.id,
+      autoAssignEnabled: true,
+      availabilityStatus: "paused",
+    });
+    const offlineManager = h.agentRepo.seed({
+      name: "Supervisor Offline",
+      email: "offline@isp.local",
+      role: "manager",
+      primaryDepartmentId: null,
+      autoAssignEnabled: true,
+      availabilityStatus: "offline",
+    });
+    // Incluso si el socket aún aparece conectado, su estado operativo es paused/offline
+    h.connected.add(pausedManager.id);
+    h.connected.add(offlineManager.id);
+
+    const seeded = await seedEscalatedCase(
+      h,
+      trasladosDept.id,
+      new Date(now.getTime() - 768 * 60_000),
+    );
+
+    const count = await h.overflowService.overflowStaleQueues(now);
+    expect(count).toBe(0);
+
+    const updatedCase = await h.caseRepo.findById(seeded.caseId);
+    expect(updatedCase?.case.status).toBe("ESCALATED");
+    expect(updatedCase?.case.departmentId).toBe(trasladosDept.id);
+    expect(updatedCase?.case.assignedAgentId).toBeNull();
+  });
 });
