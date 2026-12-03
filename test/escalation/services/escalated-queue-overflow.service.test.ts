@@ -336,4 +336,40 @@ describe("EscalatedQueueOverflowService", () => {
     expect(updatedCase?.case.departmentId).toBe(trasladosDept.id);
     expect(updatedCase?.case.assignedAgentId).toBeNull();
   });
+
+  it("NO asigna automáticamente casos de un departamento a un gerente de OTRO departamento distinto", async () => {
+    const h = createHarness();
+    const billingDept = h.departmentRepo.seed({
+      slug: "cartera",
+      name: "Facturación",
+    });
+    const trasladosDept = h.departmentRepo.seed({
+      slug: "traslados",
+      name: "Traslados",
+    });
+
+    const trasladosManager = h.agentRepo.seed({
+      name: "Adriana Traslados",
+      email: "adriana-t@isp.local",
+      role: "manager",
+      primaryDepartmentId: trasladosDept.id,
+      autoAssignEnabled: true,
+      availabilityStatus: "available",
+    });
+    h.connected.add(trasladosManager.id);
+
+    const billingCase = await seedEscalatedCase(
+      h,
+      billingDept.id,
+      new Date(now.getTime() - 45 * 60_000),
+    );
+
+    const count = await h.overflowService.overflowStaleQueues(now);
+    expect(count).toBe(0);
+
+    const updatedCase = await h.caseRepo.findById(billingCase.caseId);
+    expect(updatedCase?.case.status).toBe("ESCALATED");
+    expect(updatedCase?.case.departmentId).toBe(billingDept.id);
+    expect(updatedCase?.case.assignedAgentId).toBeNull();
+  });
 });

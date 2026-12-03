@@ -141,8 +141,9 @@ export class EscalatedQueueOverflowService {
   private async pickConnectedManager(
     allAgents: Agent[],
     maxConcurrent: number,
+    sourceDeptId: string | null,
   ): Promise<Agent | null> {
-    const connectedManagers = allAgents.filter((a) => {
+    const roleEligible = allAgents.filter((a) => {
       if (!a.active || !a.autoAssignEnabled) return false;
       if (a.availabilityStatus === "paused" || a.availabilityStatus === "offline") return false;
       if (a.role !== "manager") return false;
@@ -151,6 +152,37 @@ export class EscalatedQueueOverflowService {
       }
       return true;
     });
+
+    // Regla operativa: los gerentes pueden VER casos de otras áreas para tomar decisiones,
+    // pero solo se les asignan automáticamente casos de su(s) propio(s) departamento(s)
+    // (o a un supervisor global sin departamento asignado).
+    const connectedManagers: Agent[] = [];
+    for (const m of roleEligible) {
+      if (!sourceDeptId) {
+        connectedManagers.push(m);
+        continue;
+      }
+      if (m.activeDepartmentIds !== undefined) {
+        if (m.activeDepartmentIds.includes(sourceDeptId)) {
+          connectedManagers.push(m);
+        }
+        continue;
+      }
+      if (m.primaryDepartmentId === sourceDeptId) {
+        connectedManagers.push(m);
+        continue;
+      }
+      const belongs = await this.deps.agentRepo.belongsToDepartment(m.id, sourceDeptId);
+      if (belongs) {
+        connectedManagers.push(m);
+        continue;
+      }
+      const isGlobalManager =
+        m.primaryDepartmentId === null && (!m.departmentIds || m.departmentIds.length === 0);
+      if (isGlobalManager) {
+        connectedManagers.push(m);
+      }
+    }
 
     if (connectedManagers.length === 0) return null;
 
@@ -239,10 +271,10 @@ export class EscalatedQueueOverflowService {
       }
     }
 
-    // 2. Fallback final: supervisor (manager) conectado con turno activo y menor carga
+    // 2. Fallback final: supervisor (manager) del mismo departamento conectado con turno activo y menor carga
     const maxConcurrent =
       sourceDept?.maxConcurrentCases ?? this.deps.defaultMaxConcurrentCases ?? 6;
-    const manager = await this.pickConnectedManager(allAgents, maxConcurrent);
+    const manager = await this.pickConnectedManager(allAgents, maxConcurrent, sourceDeptId);
     if (!manager) {
       return false;
     }
