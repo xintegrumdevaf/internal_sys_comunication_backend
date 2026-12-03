@@ -138,10 +138,21 @@ export class EscalatedQueueOverflowService {
     return found;
   }
 
+  private async managerBelongsToDept(m: Agent, departmentId: string): Promise<boolean> {
+    if (m.activeDepartmentIds !== undefined) {
+      return m.activeDepartmentIds.includes(departmentId);
+    }
+    if (m.primaryDepartmentId === departmentId) {
+      return true;
+    }
+    return this.deps.agentRepo.belongsToDepartment(m.id, departmentId);
+  }
+
   private async pickConnectedManager(
     allAgents: Agent[],
     maxConcurrent: number,
     sourceDeptId: string | null,
+    fallbackDeptId: string | null = null,
   ): Promise<Agent | null> {
     const roleEligible = allAgents.filter((a) => {
       if (!a.active || !a.autoAssignEnabled) return false;
@@ -153,52 +164,47 @@ export class EscalatedQueueOverflowService {
       return true;
     });
 
-    // Regla operativa: los gerentes pueden VER casos de otras áreas para tomar decisiones,
-    // pero solo se les asignan automáticamente casos de su(s) propio(s) departamento(s)
-    // (o a un supervisor global sin departamento asignado).
-    const connectedManagers: Agent[] = [];
+    // Regla operativa: prioridad 1 al gerente del mismo departamento; prioridad 2 al gerente del
+    // departamento de respaldo (fallbackDepartmentId); prioridad 3 a un supervisor global sin área.
+    const prioritizedManagers: Array<{ agent: Agent; priority: number }> = [];
     for (const m of roleEligible) {
       if (!sourceDeptId) {
-        connectedManagers.push(m);
+        prioritizedManagers.push({ agent: m, priority: 1 });
         continue;
       }
-      if (m.activeDepartmentIds !== undefined) {
-        if (m.activeDepartmentIds.includes(sourceDeptId)) {
-          connectedManagers.push(m);
-        }
+      if (await this.managerBelongsToDept(m, sourceDeptId)) {
+        prioritizedManagers.push({ agent: m, priority: 1 });
         continue;
       }
-      if (m.primaryDepartmentId === sourceDeptId) {
-        connectedManagers.push(m);
-        continue;
-      }
-      const belongs = await this.deps.agentRepo.belongsToDepartment(m.id, sourceDeptId);
-      if (belongs) {
-        connectedManagers.push(m);
+      if (fallbackDeptId && (await this.managerBelongsToDept(m, fallbackDeptId))) {
+        prioritizedManagers.push({ agent: m, priority: 2 });
         continue;
       }
       const isGlobalManager =
         m.primaryDepartmentId === null && (!m.departmentIds || m.departmentIds.length === 0);
       if (isGlobalManager) {
-        connectedManagers.push(m);
+        prioritizedManagers.push({ agent: m, priority: 3 });
       }
     }
 
-    if (connectedManagers.length === 0) return null;
+    if (prioritizedManagers.length === 0) return null;
 
     const loads = await this.deps.caseRepo.countActiveCasesByAgent(
-      connectedManagers.map((m) => m.id),
+      prioritizedManagers.map((entry) => entry.agent.id),
     );
-    const eligible = connectedManagers.filter((m) => (loads[m.id] ?? 0) < maxConcurrent);
+    const eligible = prioritizedManagers.filter(
+      (entry) => (loads[entry.agent.id] ?? 0) < maxConcurrent,
+    );
     if (eligible.length === 0) return null;
 
     eligible.sort((a, b) => {
-      const diff = (loads[a.id] ?? 0) - (loads[b.id] ?? 0);
+      if (a.priority !== b.priority) return a.priority - b.priority;
+      const diff = (loads[a.agent.id] ?? 0) - (loads[b.agent.id] ?? 0);
       if (diff !== 0) return diff;
-      return a.name.localeCompare(b.name, "es");
+      return a.agent.name.localeCompare(b.agent.name, "es");
     });
 
-    return eligible[0]!;
+    return eligible[0]!.agent;
   }
 
   private async processSingleEscalation(
@@ -271,10 +277,15 @@ export class EscalatedQueueOverflowService {
       }
     }
 
-    // 2. Fallback final: supervisor (manager) del mismo departamento conectado con turno activo y menor carga
+    // 2. Fallback final: supervisor (manager) del mismo departamento o de su fallbackDepartmentId
     const maxConcurrent =
       sourceDept?.maxConcurrentCases ?? this.deps.defaultMaxConcurrentCases ?? 6;
-    const manager = await this.pickConnectedManager(allAgents, maxConcurrent, sourceDeptId);
+    const manager = await this.pickConnectedManager(
+      allAgents,
+      maxConcurrent,
+      sourceDeptId,
+      sourceDept?.fallbackDepartmentId ?? null,
+    );
     if (!manager) {
       return false;
     }
