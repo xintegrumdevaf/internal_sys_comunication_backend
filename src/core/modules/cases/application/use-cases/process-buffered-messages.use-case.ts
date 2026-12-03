@@ -507,10 +507,17 @@ export class ProcessBufferedMessagesUseCase {
           customerText,
         );
 
+      const isNonBillingActiveCase =
+        Boolean(activeAggregate) &&
+        activeAggregate?.case.workflowType !== "BILLING_BALANCE" &&
+        activeAggregate?.case.workflowType !== "GENERAL_INQUIRY";
+
       const isPaymentRelated =
         interpretation.intent === "billing.record_payment" ||
         activeAggregate?.case.workflowType === "BILLING_BALANCE" ||
-        (hasRecentInboundAttachment && (isMinimalTokenOrBump || interpretation.intent === "general.inquiry"));
+        (!isNonBillingActiveCase &&
+          hasRecentInboundAttachment &&
+          (isMinimalTokenOrBump || interpretation.intent === "general.inquiry"));
 
       const hasAnyAttachment = hasAttachedImageOrDoc || hasRecentInboundAttachment;
 
@@ -1607,6 +1614,20 @@ export class ProcessBufferedMessagesUseCase {
               interpretation.intent,
             )
           : null);
+    } else if (this.deps.departmentResolver) {
+      const recentForMedia = await this.deps.messageRepo.listByConversation(conversationId, {
+        limit: 10,
+      });
+      const contextRouting = await this.deps.departmentResolver.resolveBestRoutingForContext({
+        messageText: interpretation.intent || "",
+        recentContextText: recentForMedia.map((m) => `${m.body ?? ""} ${m.filename ?? ""}`).join(" "),
+        preferredDepartmentId: activeAggregate?.case.departmentId ?? null,
+        preferredWorkflowType: activeAggregate?.case.workflowType ?? null,
+      });
+      if (contextRouting) {
+        resolvedWorkflow = contextRouting.workflowType || "GENERAL_INQUIRY";
+        targetDepartmentId = contextRouting.departmentId;
+      }
     }
 
     let customerMessage = businessReplyForReason("MEDIA_UNAVAILABLE");

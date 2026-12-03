@@ -87,6 +87,13 @@ export class DepartmentRoutingService {
 
     const catalogWorkflow = mapIntentToWorkflowType(intentKey);
 
+    // Intentar primero coincidencia semántica en el catálogo dinámico antes del fallback ciego por prefijo
+    const semanticByKey = await this.resolveBestRoutingForContext({
+      messageText: intentKey.replace(/[._]+/g, " "),
+      preferredWorkflowType: catalogWorkflow ?? null,
+    });
+    if (semanticByKey) return semanticByKey;
+
     // Fallback por prefijo solo cuando el intent pertenece a un workflow automatizado conocido
     // (evita que intents sin workflow como support.equipment_return caigan en support.internet).
     if (catalogWorkflow) {

@@ -1,6 +1,6 @@
 import type { CaseContext } from "../../../domain/contexts/case-context";
 import type { SalesContext } from "../../../domain/contexts/sales.context";
-import { resetWaitingAttempts } from "../../../domain/contexts/engine-meta";
+import { bumpWaitingAttempts, resetWaitingAttempts } from "../../../domain/contexts/engine-meta";
 import type { WorkflowDefinition, WorkflowStateHandler } from "../workflow-definition";
 import type { RagService } from "../../../../ai/application/services/rag.service";
 import type { CoverageService } from "../../../../coverage/application/services/coverage.service";
@@ -150,16 +150,21 @@ function extractLocationFromInput(
         rawText,
       );
 
-    const isAddressPattern =
-      /\b(calle|av|avenida|pasaje|barrio|sector|diagonal|manzana|mz|villa|conjunto|urbanizaci[oó]n|cdla|ciudadela|redondel|parroquia)\b/i.test(
+    const looksLikeGreetingOrAck =
+      /^(hola|buenas?|buenos\s+d[ií]as|buenas\s+tardes|buenas\s+noches|gracias|ok|okay|s[ií]|no|claro|dale|listo|acepto|perfecto|entendido)[!.\s]*$/i.test(
         rawText,
-      ) ||
-      /\b(quito|cuenca|guayaquil|chillogallo|pomasqui|calacali|pifo|totoracocha|sinincay|san roque|san sebastian|bellavista|monay|moran|bicentenario|gatazo|trancito)\b/i.test(
-        rawText,
-      ) ||
-      /\b(vivo\s+en|estoy\s+en|mi\s+direcci[oó]n(?:\s+es)?)\s+[a-z0-9]/i.test(rawText);
+      );
 
-    if (isAddressPattern && !looksLikeQuestionOrInquiry) {
+    const isAddressPattern =
+      /\b(calle|av|avenida|pasaje|barrio|sector|diagonal|manzana|mz|villa|conjunto|urbanizaci[oó]n|cdla|ciudadela|redondel|parroquia|cooperativa|coop|recinto|lotizaci[oó]n|etapa|bloque|km|kil[oó]metro|frente|cerca|junto|atr[aá]s|diagonal)\b/i.test(
+        rawText,
+      ) ||
+      /\b(vivo\s+en|estoy\s+en|mi\s+direcci[oó]n(?:\s+es)?|ubicado\s+en|por\s+el|por\s+la)\s+[a-z0-9]/i.test(
+        rawText,
+      ) ||
+      rawText.split(/\s+/).filter(Boolean).length >= 2;
+
+    if (isAddressPattern && !looksLikeQuestionOrInquiry && !looksLikeGreetingOrAck) {
       address = rawText;
     }
   }
@@ -272,7 +277,15 @@ export function createSalesWorkflow(
 
       if (!check.hasCoverage) {
         if (!effectiveLat && !effectiveLng && !effectiveLocationUrl) {
-          const waiting = resetWaitingAttempts(withContext(data, context), "WAITING_USER_LOCATION");
+          const currentAttempts = context._engine?.waitingAttempts ?? 0;
+          if (currentAttempts >= 2 && effectiveAddress) {
+            return {
+              type: "ESCALATED",
+              reason: `Dirección proporcionada sin coincidencia automática de cobertura ("${effectiveAddress}"); requiere validación de asesor comercial.`,
+              context: withContext(data, context),
+            };
+          }
+          const waiting = bumpWaitingAttempts(withContext(data, context), ["location"]);
           return { type: "WAITING_USER", nextState: "WAITING_USER_LOCATION", context: waiting };
         }
         return { type: "COMPLETED", nextState: "NO_COVERAGE", context: withContext(data, context) };

@@ -241,24 +241,35 @@ export function createHomeRelocationWorkflow(ragService: RagService): WorkflowDe
     const rawText = typeof text === "string" ? text.trim() : "";
 
     if (!rawQuestion) {
-      if (
-        !newAddress &&
-        rawText.length >= 5 &&
-        /\b(direcci[oó]n|calle|av|avenida|pasaje|barrio|sector|ciudadela|cdla|conjunto|quito|cuenca|guayaquil)\b/i.test(
-          rawText,
-        )
-      ) {
-        newAddress = rawText;
+      const strippedText = rawText
+        .replace(/https?:\/\/[^\s]+/gi, "")
+        .replace(/[-+]?\d{1,2}\.\d+\s*,\s*[-+]?\d{1,3}\.\d+/g, "")
+        .replace(/^Ubicaci[oó]n GPS:\s*/i, "")
+        .trim();
+
+      const looksLikeGreetingOrAck =
+        /^(hola|buenas?|buenos\s+d[ií]as|buenas\s+tardes|buenas\s+noches|gracias|ok|okay|s[ií]|no|claro|dale|listo|acepto)[!.\s]*$/i.test(
+          strippedText,
+        );
+
+      if (!newAddress && strippedText.length >= 6 && !looksLikeGreetingOrAck) {
+        const hasAddressCue =
+          /\b(direcci[oó]n|calle|av|avenida|pasaje|barrio|sector|ciudadela|cdla|conjunto|urbanizaci[oó]n|cooperativa|coop|parroquia|recinto|manzana|mz|villa|etapa|km)\b/i.test(
+            strippedText,
+          ) || strippedText.split(/\s+/).filter(Boolean).length >= 2;
+        if (hasAddressCue) {
+          newAddress = strippedText;
+        }
       }
 
       if (
         !references &&
-        rawText.length >= 10 &&
-        /\b(frente\s+a|junto\s+a|cerca\s+de|a\s+\d+\s*metros|escuela|bazar|al\s+lado|diagonal|detr[aá]s\s+de|esquina|referencia)\b/i.test(
-          rawText,
+        strippedText.length >= 10 &&
+        /\b(frente\s+a|junto\s+a|cerca\s+de|a\s+\d+\s*metros|escuela|bazar|al\s+lado|diagonal|detr[aá]s\s+de|esquina|referencia|port[oó]n)\b/i.test(
+          strippedText,
         )
       ) {
-        references = rawText;
+        references = strippedText;
       }
 
       if (!mapLocation) {
@@ -285,12 +296,17 @@ export function createHomeRelocationWorkflow(ragService: RagService): WorkflowDe
       relocationDetails: updatedDetails,
     };
 
-    // 3. Verificar si tenemos todos los datos requeridos
+    // 3. Verificar si tenemos datos suficientes para escalar sin atrapar al cliente
     const hasAddress = Boolean(updatedDetails.newAddress && updatedDetails.newAddress.length >= 5);
     const hasReferences = Boolean(updatedDetails.references && updatedDetails.references.length >= 5);
     const hasMapLocation = Boolean(updatedDetails.mapLocation && updatedDetails.mapLocation.length >= 3);
+    const currentAttempts = context._engine?.waitingAttempts ?? 0;
 
-    if (hasAddress && hasReferences && hasMapLocation) {
+    if (
+      (hasAddress && hasReferences && hasMapLocation) ||
+      (hasAddress && hasMapLocation && (currentAttempts >= 1 || (updatedDetails.newAddress?.length ?? 0) >= 20)) ||
+      (currentAttempts >= 2 && (hasAddress || hasMapLocation))
+    ) {
       return { type: "CONTINUE", nextState: "CREATE_TICKET_AND_ESCALATE", context: withContext(data, context) };
     }
 
