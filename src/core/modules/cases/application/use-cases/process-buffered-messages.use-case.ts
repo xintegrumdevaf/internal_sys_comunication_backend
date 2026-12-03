@@ -209,15 +209,19 @@ export class ProcessBufferedMessagesUseCase {
         Boolean(lastPrior?.agentId) &&
         !isTemplateMessage;
       const isCaseActive = Boolean(targetCase && !TERMINAL_CASE_STATUSES.includes(targetCase.status));
-      const humanIntervenedRecently =
-        isRealHumanAgent &&
+      const recentOutboundAgentOrCampaign =
+        lastPrior?.author === "agent" &&
         isCaseActive &&
         Date.now() - lastPrior.createdAt.getTime() < 24 * 60 * 60 * 1000;
+      const humanIntervenedRecently = isRealHumanAgent && recentOutboundAgentOrCampaign;
+      const batchHasDocumentAttachment = messages.some(
+        (m) => m.type.toLowerCase() === "document" || Boolean(m.mimeType?.toLowerCase().includes("pdf")),
+      );
 
       if (targetCase) {
         // docs/spec/02_STATE_MACHINE.md §8: Expiración perezosa.
         // Si el caso candidato ya venció por inactividad (>24h), no bloquea abrir un caso nuevo ni silencia el bot.
-        // Un agente que escribió en las últimas 24h mantiene la conversación: no se vence ni responde la IA.
+        // Un agente/campaña que escribió en las últimas 24h o un documento adjunto entrante mantiene vivo el caso.
         const isCaseExpired = this.deps.expirationService
           ? this.deps.expirationService.isExpired(targetCase)
           : (targetCase.expiresAt !== null && targetCase.expiresAt.getTime() <= Date.now()) ||
@@ -231,7 +235,16 @@ export class ProcessBufferedMessagesUseCase {
           return;
         }
 
-        if (isCaseExpired) {
+        if (isCaseExpired && (recentOutboundAgentOrCampaign || batchHasDocumentAttachment)) {
+          log.info(
+            {
+              caseId: targetCase.id,
+              recentOutboundAgentOrCampaign,
+              batchHasDocumentAttachment,
+            },
+            "caso con actividad reciente de agente/campaña o documento adjunto: se evita cierre por inactividad",
+          );
+        } else if (isCaseExpired) {
           log.info(
             { caseId: targetCase.id, status: targetCase.status, lastActivityAt: targetCase.lastActivityAt },
             "Caso previo vencido por inactividad: descartado para permitir nueva atención",
@@ -505,11 +518,45 @@ export class ProcessBufferedMessagesUseCase {
         hasCompleteReceipt(receiptEntities) ||
         (receiptEntities.isReceipt !== false && hasAnyAttachment && isPaymentRelated);
 
+      const hasRecentOutboundDocument = priorChronological.some(
+        (m) =>
+          m.direction === "outbound" &&
+          (m.type.toLowerCase() === "document" ||
+            Boolean(m.mimeType?.toLowerCase().includes("pdf")) ||
+            Boolean(m.filename?.toLowerCase().endsWith(".pdf"))) &&
+          nowMs - m.createdAt.getTime() <= 48 * 60 * 60 * 1000,
+      );
+
+      const isContractDocument =
+        hasDocumentAttachment &&
+        receiptEntities.isReceipt !== true &&
+        /\b(contrato|aceptaci[oó]n|prestaci[oó]n\s+de\s+servicios|traslado|firmado|acuerdo)\b/i.test(
+          `${text} ${messages.map((m) => `${m.filename ?? ""} ${m.caption ?? ""}`).join(" ")}`,
+        );
+
+      const isContractAcceptanceReply =
+        hasRecentOutboundDocument &&
+        !visualReceipt &&
+        !reportsOutage &&
+        /\b(acepto|aceptaci[oó]n|conforme|de\s+acuerdo|firmado|instalaci[oó]n)\b/i.test(
+          customerText || text,
+        );
+
+      const isContractAcceptanceOrContractPdf =
+        !visualReceipt && !reportsOutage && (isContractDocument || isContractAcceptanceReply);
+
       if (visualReceipt && !reportsOutage) {
         interpretation = {
           type: "NEW_INTENT",
           intent: "billing.record_payment",
           entities: { ...interpretation.entities, ...receiptEntities, isReceipt: true },
+          confidence: Math.max(interpretation.confidence, 0.95),
+        };
+      } else if (isContractAcceptanceOrContractPdf) {
+        interpretation = {
+          type: "NEW_INTENT",
+          intent: "support.home_relocation",
+          entities: { ...interpretation.entities, isContractAcceptance: true },
           confidence: Math.max(interpretation.confidence, 0.95),
         };
       } else if (Object.keys(receiptEntities).length > 0) {
@@ -943,6 +990,65 @@ export class ProcessBufferedMessagesUseCase {
 
       // ACTIVATE
       await this.reopenIfClosed(conversationId, isConvClosedOrResolved, log);
+
+      if (isContractAcceptanceOrContractPdf) {
+        const trasladosDeptId = this.deps.departmentResolver
+          ? await this.deps.departmentResolver.resolveDepartmentId(
+              "HOME_RELOCATION",
+              "support.home_relocation",
+            )
+          : null;
+
+        let contractCaseId = activeAggregate?.case.id ?? null;
+        if (contractCaseId && activeAggregate) {
+          if (
+            (trasladosDeptId && activeAggregate.case.departmentId !== trasladosDeptId) ||
+            activeAggregate.case.expiresAt !== null
+          ) {
+            await this.deps.caseRepo.applyTransition({
+              caseId: contractCaseId,
+              expectedCaseVersion: activeAggregate.case.version,
+              expectedWorkflowVersion: activeAggregate.workflowInstance.version,
+              status: activeAggregate.case.status,
+              context: activeAggregate.case.context,
+              currentState: activeAggregate.workflowInstance.currentState,
+              departmentId: trasladosDeptId ?? activeAggregate.case.departmentId,
+              expiresAt: null,
+            });
+          }
+        } else {
+          const created = await this.deps.caseRepo.create({
+            conversationId,
+            workflowType: "HOME_RELOCATION",
+            departmentId: trasladosDeptId,
+            context: emptyContextFor("HOME_RELOCATION"),
+            initialState: "INIT",
+            expiresAt: null,
+          });
+          contractCaseId = created.case.id;
+        }
+
+        if (this.deps.escalationService) {
+          await this.deps.escalationService.escalateExistingCase({
+            caseId: contractCaseId,
+            reason: "Aceptación de contrato / documento contractual recibido (Traslados)",
+            correlationId,
+          });
+        }
+        await this.deps.caseRepo.setAutomationEnabled(contractCaseId, false, {
+          reason: "CONTRACT_ACCEPTANCE_ESCALATED",
+        });
+        await this.deps.conversationRepo.setActiveCaseId(conversationId, contractCaseId);
+
+        await this.deliverFixedReply({
+          conversationId,
+          correlationId,
+          body: "¡Gracias! Hemos recibido tu confirmación de aceptación del contrato. Derivamos tu caso al área de Traslados para coordinar la fecha y los detalles de tu instalación.",
+          log,
+        });
+        return;
+      }
+
       if (decision.pauseCaseId) {
         await this.pauseCase(decision.pauseCaseId, log);
       }

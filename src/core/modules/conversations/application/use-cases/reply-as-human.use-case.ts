@@ -246,6 +246,23 @@ export class ReplyAsHumanUseCase {
         cases.find((c) => c.status === "NEW");
       if (active) {
         effectiveCaseId = active.id;
+        if (active.expiresAt !== null && typeof caseRepo.findById === "function") {
+          const currentAgg = await caseRepo.findById(active.id);
+          if (currentAgg && currentAgg.case.expiresAt !== null) {
+            await caseRepo.applyTransition({
+              caseId: currentAgg.case.id,
+              expectedCaseVersion: currentAgg.case.version,
+              expectedWorkflowVersion: currentAgg.workflowInstance.version,
+              status: currentAgg.case.status,
+              context: currentAgg.case.context,
+              currentState: currentAgg.workflowInstance.currentState,
+              expiresAt:
+                currentAgg.case.status === "HUMAN_ACTIVE"
+                  ? null
+                  : new Date(Date.now() + 24 * 60 * 60 * 1000),
+            });
+          }
+        }
       } else {
         // Si no hay ningún caso en la conversación (ej: contacto nuevo o iniciado por agente),
         // creamos automáticamente un caso GENERAL_INQUIRY en HUMAN_ACTIVE asignado al agente.
