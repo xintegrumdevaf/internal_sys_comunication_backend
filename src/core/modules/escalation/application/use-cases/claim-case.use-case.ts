@@ -10,6 +10,11 @@ import type { MessageRepositoryPort } from "../../../conversations/application/p
 import type { RealtimeBroadcaster } from "../../../realtime/application/realtime-broadcaster";
 import { assertCanWriteCase, resolveActingAgent } from "./agent-case-auth";
 import { isGeneralDepartment } from "../../../departments/application/services/general-department.helper";
+import {
+  cancelSiblingNonTerminalCases,
+  clearSchedulingMetadata,
+  syncConversationOpenOnHandoff,
+} from "../services/case-handoff.helper";
 
 export type ClaimCaseDeps = {
   caseRepo: CaseRepositoryPort;
@@ -39,6 +44,9 @@ export class ClaimCaseUseCase {
     if (aggregate.case.assignedAgentId) {
       throw businessError("El caso ya tiene un agente asignado; usa reassign");
     }
+    if (aggregate.case.status === "COMPLETED" || aggregate.case.status === "CANCELLED") {
+      throw businessError("No se puede reclamar un caso ya finalizado");
+    }
 
     await assertCanWriteCase({
       agent,
@@ -48,7 +56,20 @@ export class ClaimCaseUseCase {
       departmentRepo: this.deps.departmentRepo,
     });
 
-    await this.deps.caseRepo.setAssignedAgent(aggregate.case.id, agent.id);
+    let expectedCaseVersion = aggregate.case.version;
+    if (typeof this.deps.caseRepo.claimUnassignedAgent === "function") {
+      const nextVersion = await this.deps.caseRepo.claimUnassignedAgent(
+        aggregate.case.id,
+        agent.id,
+        aggregate.case.version,
+      );
+      if (nextVersion === null) {
+        throw businessError("El caso ya fue tomado por otro agente");
+      }
+      expectedCaseVersion = nextVersion;
+    } else {
+      await this.deps.caseRepo.setAssignedAgent(aggregate.case.id, agent.id);
+    }
 
     // Si el caso está en el pool de triage (sin departamento) o asignado a General/fallback,
     // y el agente pertenece a un departamento especializado, adopta el departamento del agente.
@@ -61,21 +82,19 @@ export class ClaimCaseUseCase {
         ? agent.primaryDepartmentId
         : aggregate.case.departmentId ?? agent.primaryDepartmentId ?? null;
 
-    const nextStatus =
-      aggregate.case.status === "COMPLETED" || aggregate.case.status === "CANCELLED"
-        ? aggregate.case.status
-        : "HUMAN_ACTIVE";
+    const nextContext = clearSchedulingMetadata(aggregate.case.context);
 
     if (
-      aggregate.case.status !== nextStatus ||
-      aggregate.case.departmentId !== targetDepartmentId
+      aggregate.case.status !== "HUMAN_ACTIVE" ||
+      aggregate.case.departmentId !== targetDepartmentId ||
+      nextContext !== aggregate.case.context
     ) {
       await this.deps.caseRepo.applyTransition({
         caseId: aggregate.case.id,
-        expectedCaseVersion: aggregate.case.version,
+        expectedCaseVersion,
         expectedWorkflowVersion: aggregate.workflowInstance.version,
-        status: nextStatus,
-        context: aggregate.case.context,
+        status: "HUMAN_ACTIVE",
+        context: nextContext,
         currentState: aggregate.workflowInstance.currentState,
         departmentId: targetDepartmentId,
         expiresAt: null,
@@ -90,9 +109,20 @@ export class ClaimCaseUseCase {
       reason: "CASE_CLAIMED",
     });
 
-    if (this.deps.conversationRepo) {
-      await this.deps.conversationRepo.setActiveCaseId(aggregate.case.conversationId, aggregate.case.id);
-    }
+    await syncConversationOpenOnHandoff(
+      this.deps.conversationRepo,
+      aggregate.case.conversationId,
+      aggregate.case.id,
+    );
+    await cancelSiblingNonTerminalCases({
+      caseRepo: this.deps.caseRepo,
+      escalationRepo: this.deps.escalationRepo,
+      conversationId: aggregate.case.conversationId,
+      keepCaseId: aggregate.case.id,
+      actorAgentId: agent.id,
+      reason: "SUPERSEDED_BY_CASE_CLAIM",
+      logger: this.deps.logger,
+    });
 
     if (this.deps.broadcaster) {
       const conv = this.deps.conversationRepo

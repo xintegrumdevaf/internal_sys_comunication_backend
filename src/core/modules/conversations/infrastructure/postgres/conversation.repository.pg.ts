@@ -176,16 +176,20 @@ export class ConversationRepositoryPg implements ConversationRepositoryPort {
       FROM conversation c
       LEFT JOIN customer cust ON c.customer_id = cust.id OR (c.customer_id IS NULL AND c.wa_phone = cust.wa_phone)
     `;
-    if (filter.status) {
-      const { rows } = await this.pool.query<ConversationRow>(
-        `${baseQuery} WHERE c.status = $1 ORDER BY c.last_activity_at DESC`,
-        [filter.status],
-      );
-      return rows.map(mapRow);
-    }
+    const params: unknown[] = [];
+    const whereClause = filter.status ? `WHERE c.status = $${params.push(filter.status)}` : "";
+    const limitClause =
+      typeof filter.limit === "number" && filter.limit > 0
+        ? `LIMIT $${params.push(filter.limit)}`
+        : "";
+    const offsetClause =
+      typeof filter.offset === "number" && filter.offset > 0
+        ? `OFFSET $${params.push(filter.offset)}`
+        : "";
 
     const { rows } = await this.pool.query<ConversationRow>(
-      `${baseQuery} ORDER BY c.last_activity_at DESC`,
+      `${baseQuery} ${whereClause} ORDER BY c.last_activity_at DESC ${limitClause} ${offsetClause}`.trim(),
+      params,
     );
     return rows.map(mapRow);
   }

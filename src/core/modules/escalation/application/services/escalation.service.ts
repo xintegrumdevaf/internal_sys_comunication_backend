@@ -69,25 +69,8 @@ export class EscalationService {
           reason: input.reason,
         });
       }
-      if (
-        existing.status !== "PENDING" &&
-        aggregate.case.status === "ESCALATED" &&
-        !aggregate.case.assignedAgentId
-      ) {
-        const department = aggregate.case.departmentId
-          ? await this.deps.departmentRepo.findById(aggregate.case.departmentId)
-          : await resolveGeneralDepartment(this.deps.departmentRepo);
-        const reopened = await this.deps.escalationRepo.updateAssignment(existing.id, {
-          assignedAgentId: null,
-          status: "PENDING",
-          departmentId: aggregate.case.departmentId ?? department?.id ?? null,
-        });
-        if (department) {
-          const autoAssigned = await this.tryAutoAssign(aggregate.case, reopened, department.id);
-          if (autoAssigned) return autoAssigned;
-        }
-        return { escalation: reopened, caseEntity: aggregate.case };
-      }
+      const reopened = await this.reopenPendingEscalationIfNeeded(aggregate.case, existing);
+      if (reopened) return reopened;
       return { escalation: existing, caseEntity: aggregate.case };
     }
 
@@ -130,12 +113,16 @@ export class EscalationService {
       if (autoState?.enabled !== false) {
         await caseRepo.setAutomationEnabled(aggregate.case.id, false, { reason: input.reason });
       }
-      const department = aggregate.case.departmentId
-        ? await this.deps.departmentRepo.findById(aggregate.case.departmentId)
+      await conversationRepo.setActiveCaseId(aggregate.case.conversationId, aggregate.case.id);
+      const reopened = await this.reopenPendingEscalationIfNeeded(aggregate.case, existing);
+      const effectiveCase = reopened ? reopened.caseEntity : aggregate.case;
+      const effectiveEscalation = reopened ? reopened.escalation : existing;
+      const department = effectiveCase.departmentId
+        ? await this.deps.departmentRepo.findById(effectiveCase.departmentId)
         : null;
       return {
-        case: aggregate.case,
-        escalation: existing,
+        case: effectiveCase,
+        escalation: effectiveEscalation,
         customerMessage: businessReplyForReason(input.reason, department?.slug ?? null),
       };
     }
@@ -156,11 +143,7 @@ export class EscalationService {
     }
 
     await caseRepo.setAutomationEnabled(caseEntity.id, false, { reason: input.reason });
-    if (caseEntity.assignedAgentId) {
-      await conversationRepo.setActiveCaseId(caseEntity.conversationId, caseEntity.id);
-    } else {
-      await conversationRepo.setActiveCaseId(caseEntity.conversationId, null);
-    }
+    await conversationRepo.setActiveCaseId(caseEntity.conversationId, caseEntity.id);
 
     const department = caseEntity.departmentId
       ? await this.deps.departmentRepo.findById(caseEntity.departmentId)
@@ -427,6 +410,33 @@ export class EscalationService {
     return { escalation, caseEntity };
   }
 
+  private async reopenPendingEscalationIfNeeded(
+    caseEntity: Case,
+    existing: Escalation,
+  ): Promise<{ escalation: Escalation; caseEntity: Case } | null> {
+    if (
+      existing.status === "PENDING" ||
+      caseEntity.status !== "ESCALATED" ||
+      caseEntity.assignedAgentId
+    ) {
+      return null;
+    }
+
+    const department = caseEntity.departmentId
+      ? await this.deps.departmentRepo.findById(caseEntity.departmentId)
+      : await resolveGeneralDepartment(this.deps.departmentRepo);
+    const reopened = await this.deps.escalationRepo.updateAssignment(existing.id, {
+      assignedAgentId: null,
+      status: "PENDING",
+      departmentId: caseEntity.departmentId ?? department?.id ?? null,
+    });
+    if (department) {
+      const autoAssigned = await this.tryAutoAssign(caseEntity, reopened, department.id);
+      if (autoAssigned) return autoAssigned;
+    }
+    return { escalation: reopened, caseEntity };
+  }
+
   /**
    * docs/spec/06_BACKEND_GAPS.md §2 — algoritmo de asignacion automatica.
    * Nunca se aplica al pool de triage (`department` es null ahi) — ese
@@ -446,7 +456,26 @@ export class EscalationService {
       return null;
     }
 
-    await this.deps.caseRepo.setAssignedAgent(caseEntity.id, agent.id);
+    const aggregateBeforeClaim = await this.deps.caseRepo.findById(caseEntity.id);
+    if (aggregateBeforeClaim && aggregateBeforeClaim.case.assignedAgentId) {
+      return null;
+    }
+
+    let expectedCaseVersion = aggregateBeforeClaim?.case.version ?? caseEntity.version;
+    if (typeof this.deps.caseRepo.claimUnassignedAgent === "function") {
+      const nextVersion = await this.deps.caseRepo.claimUnassignedAgent(
+        caseEntity.id,
+        agent.id,
+        expectedCaseVersion,
+      );
+      if (nextVersion === null) {
+        log.info("el caso ya fue tomado por otro agente durante tryAutoAssign");
+        return null;
+      }
+      expectedCaseVersion = nextVersion;
+    } else {
+      await this.deps.caseRepo.setAssignedAgent(caseEntity.id, agent.id);
+    }
 
     let updatedCase = caseEntity;
     if (caseEntity.status === "ESCALATED") {
@@ -454,7 +483,7 @@ export class EscalationService {
       if (aggregate) {
         const transitioned = await this.deps.caseRepo.applyTransition({
           caseId: caseEntity.id,
-          expectedCaseVersion: aggregate.case.version,
+          expectedCaseVersion,
           expectedWorkflowVersion: aggregate.workflowInstance.version,
           status: "HUMAN_ACTIVE",
           context: aggregate.case.context,

@@ -16,6 +16,8 @@ import {
   AiProviderSettingsSchema,
   SessionSecuritySettingsSchema,
   type SessionSecuritySettings,
+  SettingsAccessPolicySchema,
+  type SettingsAccessPolicy,
   maskSecret,
   mergeSecret,
   isMaskedValue,
@@ -35,6 +37,7 @@ const AI_SETTINGS_KEY = "ai.provider";
 const NETWORK_TOPOLOGY_KEY = "network.topology";
 const TELEGRAM_SETTINGS_KEY = "telegram.alerts";
 const SESSION_SETTINGS_KEY = "security.session";
+const SETTINGS_ACCESS_POLICY_KEY = "settings.access_policy";
 
 export class SystemSettingsService {
   private cache = new Map<string, { value: unknown; cachedAt: number }>();
@@ -241,6 +244,38 @@ export class SystemSettingsService {
     await this.repo.set(SESSION_SETTINGS_KEY, validated, updatedBy);
     this.invalidateCache(SESSION_SETTINGS_KEY);
     this.cache.set(SESSION_SETTINGS_KEY, { value: validated, cachedAt: Date.now() });
+    return validated;
+  }
+
+  async getSettingsAccessPolicy(): Promise<SettingsAccessPolicy> {
+    const cached = this.cache.get(SETTINGS_ACCESS_POLICY_KEY);
+    if (cached && Date.now() - cached.cachedAt < this.CACHE_TTL_MS) {
+      return cached.value as SettingsAccessPolicy;
+    }
+    try {
+      const dbValue = await this.repo.get<Partial<SettingsAccessPolicy>>(SETTINGS_ACCESS_POLICY_KEY);
+      const parsed = SettingsAccessPolicySchema.parse(dbValue ?? {});
+      this.cache.set(SETTINGS_ACCESS_POLICY_KEY, { value: parsed, cachedAt: Date.now() });
+      return parsed;
+    } catch {
+      return SettingsAccessPolicySchema.parse({});
+    }
+  }
+
+  async updateSettingsAccessPolicy(
+    input: Partial<SettingsAccessPolicy>,
+    updatedBy?: string,
+  ): Promise<SettingsAccessPolicy> {
+    const current = await this.getSettingsAccessPolicy();
+    const validated = SettingsAccessPolicySchema.parse({
+      tabDepartments: {
+        ...current.tabDepartments,
+        ...(input.tabDepartments ?? {}),
+      },
+    });
+    await this.repo.set(SETTINGS_ACCESS_POLICY_KEY, validated, updatedBy);
+    this.invalidateCache(SETTINGS_ACCESS_POLICY_KEY);
+    this.cache.set(SETTINGS_ACCESS_POLICY_KEY, { value: validated, cachedAt: Date.now() });
     return validated;
   }
 

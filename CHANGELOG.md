@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Added & Changed
+- **Endurecimiento de transferencias, claim, asignación atómica y arbitraje IA (`transfer-case.use-case.ts`, `claim-case.use-case.ts`, `assign-case.use-case.ts`, `case-handoff.helper.ts`, `escalation.service.ts`, `case-arbitration.service.ts`, `case.repository.pg.ts`, `realtime-broadcaster.ts`, `reply-as-human.use-case.ts`)**:
+  - Reapertura automática de conversaciones `resolved`/`closed`, limpieza de `schedulingMetadata` y cancelación con reintento de casos hermanos al transferir, reclamar o reasignar, evitando bloqueos `"No puedes actuar sobre un caso asignado a otro agente"`.
+  - Asignación atómica `claimUnassignedAgent` con optimistic locking para eliminar carreras entre `ClaimCase`, `DrainDepartmentQueueService`, `EscalatedQueueOverflowService` y `tryAutoAssign`.
+  - `EscalationService` conserva `active_case_id` en cola y reabre escalaciones previas; `CaseArbitrationService` reutiliza casos `HUMAN_ACTIVE`/`ESCALATED` en `REQUEST_HUMAN`/`human_direct`; `HUMAN_ASSIGNED` incluye `previousAgentUserId`.
+- **Clasificación contextual de audio/imagen, normalización MIME y saludos puros (`process-buffered-messages.use-case.ts`, `gemini-adapter.ts`, `interpret-message.prompt.ts`)**:
+  - Eliminado el sesgo que forzaba `isReceipt = true` en `replyTo` o en lotes con audio/contexto técnico tras una foto de router; preservada la referencia de audio si falla la transcripción y normalizado `mimeType` (`audio/ogg; codecs=opus` → `audio/ogg`) en `GeminiAdapter`.
+  - Regla normativa en `interpret-message.prompt.ts` para clasificar saludos puros sin motivo como `UNCLEAR` y pedir contexto antes de derivar.
+- **Permisos de Configuración por Departamento, Auditoría de Red, Contactos y Paginación (`settings.router.ts`, `system-settings.service.ts`, `system-settings.entity.ts`, `container.ts`, `parse-whatsapp-webhook.ts`, `conversation.repository.pg.ts`, `list-conversations.use-case.ts`, `conversations.router.ts`)**:
+  - Política `settings.access_policy` (`GET /api/settings/access-policy`, `PUT /api/admin/settings/access-policy`) para autorizar pestañas de configuración por departamento y acceso de agentes de Soporte a Routers/OLTs con auditoría completa en `audit_event`.
+  - Soporte para contactos compartidos (`type: "contact"`) en `parse-whatsapp-webhook.ts` y paginación `limit`/`offset` en `GET /api/conversations`.
 - **Cédula compartida entre múltiples números de teléfono (`0056_allow_shared_customer_national_id.sql`, `create-customer.use-case.ts`, `update-customer.use-case.ts`, `customer.repository.pg.ts`)**:
   - Eliminada la restricción `UNIQUE` sobre `customer.national_id` en PostgreSQL (manteniendo índice no único `idx_customer_national_id`) y la validación que bloqueaba registrar o actualizar otro número de teléfono con la misma cédula, permitiendo gestión manual por parte de los asesores (p. ej. familiares o terceros del titular).
   - Actualizado `CustomerRepositoryPg.upsertByNationalId` para resolver por `wa_phone` o `national_id` sin depender de `ON CONFLICT (national_id)`.

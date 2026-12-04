@@ -137,13 +137,29 @@ export class ReplyAsHumanUseCase {
           : null;
       if (humanCase) {
         const agent = await resolveActingAgent(this.deps.agentRepo, input.agentUserId);
-        await assertCanWriteCase({
-          agent,
-          caseEntity: humanCase,
-          mode: "act",
-          agentRepo: this.deps.agentRepo,
-          departmentRepo: this.deps.departmentRepo,
-        });
+        try {
+          await assertCanWriteCase({
+            agent,
+            caseEntity: humanCase,
+            mode: "act",
+            agentRepo: this.deps.agentRepo,
+            departmentRepo: this.deps.departmentRepo,
+          });
+        } catch (err) {
+          logger.warn(
+            {
+              conversationId: conversation.id,
+              activeCaseId: conversation.activeCaseId,
+              resolvedCaseId: humanCase.id,
+              resolvedCaseStatus: humanCase.status,
+              assignedAgentId: humanCase.assignedAgentId,
+              actingAgentId: agent.id,
+              actingAgentRole: agent.role,
+            },
+            "respuesta humana bloqueada por autorización de caso",
+          );
+          throw err;
+        }
       }
     }
 

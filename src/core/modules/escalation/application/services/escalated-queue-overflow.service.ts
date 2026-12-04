@@ -332,9 +332,26 @@ export class EscalatedQueueOverflowService {
   }): Promise<void> {
     const nextStatus = input.assignedAgent ? "HUMAN_ACTIVE" : "ESCALATED";
 
+    let expectedCaseVersion = input.caseAggregateVersion;
+    if (input.assignedAgent) {
+      if (typeof this.deps.caseRepo.claimUnassignedAgent === "function") {
+        const nextVersion = await this.deps.caseRepo.claimUnassignedAgent(
+          input.escalation.caseId,
+          input.assignedAgent.id,
+          input.caseAggregateVersion,
+        );
+        if (nextVersion === null) {
+          return;
+        }
+        expectedCaseVersion = nextVersion;
+      } else {
+        await this.deps.caseRepo.setAssignedAgent(input.escalation.caseId, input.assignedAgent.id);
+      }
+    }
+
     await this.deps.caseRepo.applyTransition({
       caseId: input.escalation.caseId,
-      expectedCaseVersion: input.caseAggregateVersion,
+      expectedCaseVersion,
       expectedWorkflowVersion: input.workflowVersion,
       status: nextStatus,
       context: input.caseContext,
@@ -344,7 +361,6 @@ export class EscalatedQueueOverflowService {
     });
 
     if (input.assignedAgent) {
-      await this.deps.caseRepo.setAssignedAgent(input.escalation.caseId, input.assignedAgent.id);
       await this.deps.escalationRepo.updateAssignment(input.escalation.id, {
         assignedAgentId: input.assignedAgent.id,
         status: "ASSIGNED",

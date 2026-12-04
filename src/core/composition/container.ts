@@ -1453,6 +1453,7 @@ export function createContainer(): Container {
       settingsService: systemSettingsService,
       logger: logger.child({ module: "settings" }),
       departmentRepo,
+      agentRepo,
       testTelegramConnection,
       checkSystemAlerts,
       sendTelegramDigest,

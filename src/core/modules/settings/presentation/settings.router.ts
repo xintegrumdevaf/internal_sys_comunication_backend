@@ -6,6 +6,7 @@ import { requireRole, requireAuth } from "../../../../shared/http/require-auth";
 import { authorizationError, notFound, validationError, businessError } from "../../../../shared/errors/domain-errors";
 import type { SystemSettingsService } from "../application/services/system-settings.service";
 import type { DepartmentRepositoryPort } from "../../departments/application/ports/department.repository.port";
+import type { AgentRepositoryPort } from "../../departments/application/ports/agent.repository.port";
 import type { Agent } from "../../departments/domain/agent.entity";
 import type { Logger } from "../../../../shared/logging/logger";
 import type { TestTelegramConnectionUseCase } from "../../telegram/application/use-cases/test-telegram-connection.use-case";
@@ -31,6 +32,7 @@ export interface SettingsRouterDeps {
   settingsService: SystemSettingsService;
   logger: Logger;
   departmentRepo?: DepartmentRepositoryPort;
+  agentRepo?: AgentRepositoryPort;
   testTelegramConnection?: TestTelegramConnectionUseCase;
   checkSystemAlerts?: CheckSystemAlertsUseCase;
   sendTelegramDigest?: SendTelegramDigestUseCase;
@@ -57,6 +59,7 @@ export function createSettingsRouter(deps: SettingsRouterDeps): Router {
     settingsService,
     logger,
     departmentRepo,
+    agentRepo,
     testTelegramConnection,
     checkSystemAlerts,
     sendTelegramDigest,
@@ -653,44 +656,121 @@ export function createSettingsRouter(deps: SettingsRouterDeps): Router {
     return data;
   }
 
+  async function agentBelongsToAnyDepartment(agent: Agent, targetDeptIds: string[]): Promise<boolean> {
+    if (targetDeptIds.length === 0) return false;
+    const directIds = new Set<string>();
+    if (agent.primaryDepartmentId) directIds.add(agent.primaryDepartmentId);
+    if (agent.departmentIds) agent.departmentIds.forEach((id) => directIds.add(id));
+    for (const id of targetDeptIds) {
+      if (directIds.has(id)) return true;
+      if (agentRepo && (await agentRepo.belongsToDepartment(agent.id, id))) return true;
+    }
+    return false;
+  }
+
+  async function resolveAllowedTabsForAgent(agent: Agent): Promise<Array<"channels" | "ai" | "network" | "coverage">> {
+    if (agent.role === "admin") {
+      return ["channels", "ai", "network", "coverage"];
+    }
+    const policy = await settingsService.getSettingsAccessPolicy();
+    const tabs: Array<"channels" | "ai" | "network" | "coverage"> = [];
+    for (const tab of ["channels", "ai", "network", "coverage"] as const) {
+      const configuredIds = policy.tabDepartments[tab] ?? [];
+      if (configuredIds.length > 0) {
+        if (await agentBelongsToAnyDepartment(agent, configuredIds)) {
+          tabs.push(tab);
+        }
+      } else if (tab === "network" && departmentRepo) {
+        const allDepts = await departmentRepo.list();
+        const supportIds = allDepts
+          .filter((d) => {
+            const slug = (d.slug || "").toLowerCase();
+            const name = (d.name || "").toLowerCase();
+            return (
+              slug === "support" ||
+              slug === "soporte" ||
+              slug === "soporte-tecnico" ||
+              slug === "tecnico" ||
+              name.includes("soporte") ||
+              name.includes("support")
+            );
+          })
+          .map((d) => d.id);
+        if (await agentBelongsToAnyDepartment(agent, supportIds)) {
+          tabs.push("network");
+        }
+      }
+    }
+    return tabs;
+  }
+
   /**
-   * Valida acceso a infraestructura de red: reservado para Administradores y Gerentes de Soporte.
+   * Valida acceso a infraestructura de red: permitido para Administradores
+   * y usuarios de los departamentos autorizados en `settings.access_policy` (por defecto Soporte).
    */
-  async function requireNetworkAccess(req: Request): Promise<Agent> {
-    const agent = requireRole(req, ["admin", "manager"]);
+  async function requireNetworkAccess(
+    req: Request,
+    options?: { allowAgent?: boolean },
+  ): Promise<Agent> {
+    const allowedRoles: Array<Agent["role"]> =
+      options?.allowAgent === false ? ["admin", "manager"] : ["admin", "manager", "agent"];
+    const agent = requireRole(req, allowedRoles);
     if (agent.role === "admin") {
       return agent;
     }
 
-    // Si es manager, verificar si pertenece al área de soporte técnico
-    if (departmentRepo) {
-      const deptIds = new Set<string>();
-      if (agent.primaryDepartmentId) deptIds.add(agent.primaryDepartmentId);
-      if (agent.departmentIds) agent.departmentIds.forEach((id) => deptIds.add(id));
-
-      if (deptIds.size > 0) {
-        const allDepts = await departmentRepo.list();
-        const isSupport = allDepts.some((d) => {
-          const slug = (d.slug || "").toLowerCase();
-          const name = (d.name || "").toLowerCase();
-          const matchesSupport =
-            slug === "support" ||
-            slug === "soporte" ||
-            slug === "soporte-tecnico" ||
-            slug === "tecnico" ||
-            name.includes("soporte") ||
-            name.includes("support");
-          return matchesSupport && deptIds.has(d.id);
-        });
-        if (isSupport) {
-          return agent;
-        }
-      }
-    } else {
+    const allowedTabs = await resolveAllowedTabsForAgent(agent);
+    if (allowedTabs.includes("network")) {
       return agent;
     }
 
-    throw authorizationError("Se requiere rol de administrador o gerente de soporte para gestionar la infraestructura de red");
+    throw authorizationError(
+      "Se requiere rol de administrador o pertenecer a un departamento autorizado para gestionar la infraestructura de red",
+    );
+  }
+
+  function sanitizeNetworkSnapshot(item: Record<string, any> | null | undefined): Record<string, unknown> | null {
+    if (!item) return null;
+    const copy: Record<string, unknown> = { ...item };
+    if ("password" in copy && copy.password) {
+      copy.password = "***";
+    }
+    if (Array.isArray(copy.olts)) {
+      copy.olts = copy.olts.map((o: any) =>
+        o && typeof o === "object"
+          ? { ...o, ...(o.password ? { password: "***" } : {}) }
+          : o,
+      );
+    }
+    return copy;
+  }
+
+  async function recordNetworkAudit(input: {
+    action: string;
+    category?: "data_change" | "operational" | "security";
+    resourceId: string;
+    agent: Agent;
+    beforeState?: Record<string, any> | null;
+    afterState?: Record<string, any> | null;
+    metadata?: Record<string, unknown>;
+  }): Promise<void> {
+    if (!deps.auditRepo) return;
+    await deps.auditRepo.record({
+      action: input.action,
+      category: input.category ?? "data_change",
+      resourceType: "network_infrastructure",
+      resourceId: input.resourceId,
+      actorType: "agent",
+      actorId: input.agent.id,
+      departmentId: input.agent.primaryDepartmentId,
+      beforeState: sanitizeNetworkSnapshot(input.beforeState) ?? undefined,
+      afterState: sanitizeNetworkSnapshot(input.afterState) ?? undefined,
+      metadata: {
+        actorName: input.agent.name,
+        actorRole: input.agent.role,
+        ...(input.metadata ?? {}),
+      },
+    });
   }
 
   // GET /api/admin/settings/network/routers
@@ -800,12 +880,21 @@ export function createSettingsRouter(deps: SettingsRouterDeps): Router {
           r.id === newRouter.id ||
           String(r.name || "").toLowerCase() === String(newRouter.name || "").toLowerCase(),
       );
+      const previousRouter = existingIdx >= 0 ? localRouters[existingIdx]! : null;
       if (existingIdx >= 0) {
         localRouters[existingIdx] = newRouter;
       } else {
         localRouters.push(newRouter);
       }
       await settingsService.saveNetworkTopology(localRouters, agent.id);
+      await recordNetworkAudit({
+        action: previousRouter ? "NETWORK_ROUTER_UPDATED" : "NETWORK_ROUTER_CREATED",
+        resourceId: String(newRouter.id),
+        agent,
+        beforeState: previousRouter,
+        afterState: newRouter,
+        metadata: { routerName: newRouter.name, host: newRouter.host },
+      });
 
       res.status(201).json({ success: true, data: newRouter });
     } catch (err) {
@@ -859,6 +948,14 @@ export function createSettingsRouter(deps: SettingsRouterDeps): Router {
         localRouters.push(updatedRouter);
       }
       await settingsService.saveNetworkTopology(localRouters, agent.id);
+      await recordNetworkAudit({
+        action: "NETWORK_ROUTER_UPDATED",
+        resourceId: routerId,
+        agent,
+        beforeState: idx >= 0 ? current : null,
+        afterState: updatedRouter,
+        metadata: { routerName: updatedRouter.name, host: updatedRouter.host },
+      });
 
       res.json({ success: true, data: updatedRouter });
     } catch (err) {
@@ -879,10 +976,17 @@ export function createSettingsRouter(deps: SettingsRouterDeps): Router {
         logger.warn({ err, routerId }, "Microservicio de red no disponible al eliminar router; eliminando de BD");
       }
 
-      const localRouters = (await settingsService.getNetworkTopology()).filter(
-        (r) => String(r.id) !== routerId,
-      );
+      const existingRouters = await settingsService.getNetworkTopology();
+      const deletedRouter = existingRouters.find((r) => String(r.id) === routerId) ?? null;
+      const localRouters = existingRouters.filter((r) => String(r.id) !== routerId);
       await settingsService.saveNetworkTopology(localRouters, agent.id);
+      await recordNetworkAudit({
+        action: "NETWORK_ROUTER_DELETED",
+        resourceId: routerId,
+        agent,
+        beforeState: deletedRouter,
+        metadata: { routerName: deletedRouter?.name ?? null },
+      });
 
       res.json({ success: true, message: "Router eliminado" });
     } catch (err) {
@@ -971,6 +1075,7 @@ export function createSettingsRouter(deps: SettingsRouterDeps): Router {
             o.id === newOlt.id ||
             String(o.name || "").toLowerCase() === String(newOlt.name || "").toLowerCase(),
         );
+        const previousOlt = existingOltIdx >= 0 ? olts[existingOltIdx]! : null;
         if (existingOltIdx >= 0) {
           olts[existingOltIdx] = newOlt;
         } else {
@@ -979,6 +1084,14 @@ export function createSettingsRouter(deps: SettingsRouterDeps): Router {
         routerObj.olts = olts;
         localRouters[rIdx] = routerObj;
         await settingsService.saveNetworkTopology(localRouters, agent.id);
+        await recordNetworkAudit({
+          action: previousOlt ? "NETWORK_OLT_UPDATED" : "NETWORK_OLT_CREATED",
+          resourceId: String(newOlt.id),
+          agent,
+          beforeState: previousOlt,
+          afterState: newOlt,
+          metadata: { routerId, oltName: newOlt.name, ip: newOlt.ip },
+        });
       }
 
       res.status(201).json({ success: true, data: newOlt });
@@ -1040,6 +1153,14 @@ export function createSettingsRouter(deps: SettingsRouterDeps): Router {
         routerObj.olts = olts;
         localRouters[rIdx] = routerObj;
         await settingsService.saveNetworkTopology(localRouters, agent.id);
+        await recordNetworkAudit({
+          action: "NETWORK_OLT_UPDATED",
+          resourceId: oltId,
+          agent,
+          beforeState: oIdx >= 0 ? currentOlt : null,
+          afterState: updatedOlt,
+          metadata: { routerId, oltName: updatedOlt.name, ip: updatedOlt.ip },
+        });
       }
 
       res.json({ success: true, data: updatedOlt });
@@ -1066,11 +1187,18 @@ export function createSettingsRouter(deps: SettingsRouterDeps): Router {
       const rIdx = localRouters.findIndex((r) => String(r.id) === routerId);
       if (rIdx >= 0) {
         const routerObj = { ...localRouters[rIdx]! };
-        routerObj.olts = (Array.isArray(routerObj.olts) ? routerObj.olts : []).filter(
-          (o: any) => String(o.id) !== oltId,
-        );
+        const existingOlts = Array.isArray(routerObj.olts) ? routerObj.olts : [];
+        const deletedOlt = existingOlts.find((o: any) => String(o.id) === oltId) ?? null;
+        routerObj.olts = existingOlts.filter((o: any) => String(o.id) !== oltId);
         localRouters[rIdx] = routerObj;
         await settingsService.saveNetworkTopology(localRouters, agent.id);
+        await recordNetworkAudit({
+          action: "NETWORK_OLT_DELETED",
+          resourceId: oltId,
+          agent,
+          beforeState: deletedOlt,
+          metadata: { routerId, oltName: deletedOlt?.name ?? null },
+        });
       }
 
       res.json({ success: true, message: "OLT eliminada" });
@@ -1109,7 +1237,7 @@ export function createSettingsRouter(deps: SettingsRouterDeps): Router {
   // POST /api/admin/settings/network/test-connection
   router.post("/api/admin/settings/network/test-connection", async (req, res, next) => {
     try {
-      await requireNetworkAccess(req);
+      const agent = await requireNetworkAccess(req);
       const payload = { ...req.body };
       let parentRouterHost = "";
       let parentRouterPort = 8728;
@@ -1172,6 +1300,18 @@ export function createSettingsRouter(deps: SettingsRouterDeps): Router {
         const result = await proxyMikrotik("/v1/network/test-connection", {
           method: "POST",
           body: JSON.stringify(payload),
+        });
+        await recordNetworkAudit({
+          action: "NETWORK_CONNECTION_TESTED",
+          category: "operational",
+          resourceId: String(payload.oltId || payload.routerId || payload.id || payload.host || payload.ip || "network"),
+          agent,
+          metadata: {
+            routerId: payload.routerId ?? null,
+            oltId: payload.oltId ?? null,
+            host: payload.host ?? payload.ip ?? null,
+            success: result.success ?? true,
+          },
         });
         res.json({ success: result.success ?? true, data: result });
         return;
@@ -1530,6 +1670,12 @@ export function createSettingsRouter(deps: SettingsRouterDeps): Router {
         }
 
         await settingsService.saveNetworkTopology(localRouters, agent.id);
+        await recordNetworkAudit({
+          action: "NETWORK_TOPOLOGY_IMPORTED",
+          resourceId: "network.topology",
+          agent,
+          metadata: { processedRouters: results.length },
+        });
 
         res.status(200).json({
           success: true,
@@ -1547,7 +1693,7 @@ export function createSettingsRouter(deps: SettingsRouterDeps): Router {
   // Exporta la topología actual completa con contraseñas descifradas para administradores autorizados
   router.get("/api/admin/settings/network/export", async (req, res, next) => {
     try {
-      await requireNetworkAccess(req);
+      const agent = await requireNetworkAccess(req, { allowAgent: false });
       const localRouters = await settingsService.getNetworkTopology();
       let routers: any[] = localRouters;
       try {
@@ -1624,6 +1770,14 @@ export function createSettingsRouter(deps: SettingsRouterDeps): Router {
         }),
       );
 
+      await recordNetworkAudit({
+        action: "NETWORK_TOPOLOGY_EXPORTED",
+        category: "security",
+        resourceId: "network.topology",
+        agent,
+        metadata: { exportedRouters: fullRouters.length },
+      });
+
       res.json({
         success: true,
         data: {
@@ -1645,6 +1799,57 @@ export function createSettingsRouter(deps: SettingsRouterDeps): Router {
       requireAuth(req);
       const policy = await deps.settingsService.getSessionSettings();
       res.json({ data: policy });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  /**
+   * GET /api/settings/access-policy
+   * Devuelve las pestañas de configuración habilitadas para el usuario actual.
+   */
+  router.get("/api/settings/access-policy", async (req, res, next) => {
+    try {
+      const agent = requireAuth(req);
+      const [policy, allowedTabs] = await Promise.all([
+        settingsService.getSettingsAccessPolicy(),
+        resolveAllowedTabsForAgent(agent),
+      ]);
+      res.json({
+        data: {
+          allowedTabs,
+          tabDepartments: agent.role === "admin" ? policy.tabDepartments : undefined,
+        },
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  /**
+   * PUT /api/admin/settings/access-policy
+   * Configura qué departamentos pueden acceder a cada pestaña de Configuración.
+   */
+  router.put("/api/admin/settings/access-policy", async (req, res, next) => {
+    try {
+      const admin = requireRole(req, ["admin"]);
+      const before = await settingsService.getSettingsAccessPolicy();
+      const updated = await settingsService.updateSettingsAccessPolicy(req.body ?? {}, admin.id);
+      if (deps.auditRepo) {
+        await deps.auditRepo.record({
+          action: "SETTINGS_ACCESS_POLICY_UPDATED",
+          category: "security",
+          resourceType: "settings",
+          resourceId: "settings.access_policy",
+          actorType: "agent",
+          actorId: admin.id,
+          departmentId: admin.primaryDepartmentId,
+          beforeState: before,
+          afterState: updated,
+          metadata: updated,
+        });
+      }
+      res.json({ data: updated });
     } catch (err) {
       next(err);
     }

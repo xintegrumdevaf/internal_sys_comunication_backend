@@ -385,4 +385,57 @@ describe("CaseArbitrationService (docs/spec/02_STATE_MACHINE.md §4)", () => {
       reason: "billing.plan_change",
     });
   });
+
+  it("reutiliza el caso HUMAN_ACTIVE o ESCALATED existente en REQUEST_HUMAN y human_direct para no crear casos paralelos", async () => {
+    const caseRepo = new CaseRepositoryFake();
+    const { case: existingHuman } = await caseRepo.create({
+      conversationId: "conv-existing-human",
+      workflowType: "SUPPORT_INTERNET",
+      departmentId: "dept-support",
+      context: { workflowType: "SUPPORT_INTERNET", data: {} },
+      initialState: "HUMAN_ACTIVE",
+      expiresAt: null,
+    });
+    await caseRepo.setAssignedAgent(existingHuman.id, "agent-1");
+
+    const routingServiceFake = {
+      resolveByIntent: async () => ({
+        id: "route-1",
+        intentKey: "billing.plan_change",
+        label: "Cambio de plan",
+        departmentId: "dept-billing",
+        handlingMode: "human_direct",
+        workflowType: null,
+      }),
+      resolveDepartmentId: async () => "dept-billing",
+    } as any;
+
+    const service = new CaseArbitrationService(caseRepo, silentLogger, routingServiceFake);
+
+    const decisionReqHuman = await service.decide({
+      conversationId: "conv-existing-human",
+      interpretation: interpretation({
+        type: "REQUEST_HUMAN",
+        intent: "billing.plan_change",
+        confidence: 0.95,
+      }),
+    });
+    expect(decisionReqHuman.action).toBe("REQUEST_HUMAN");
+    if (decisionReqHuman.action === "REQUEST_HUMAN") {
+      expect(decisionReqHuman.caseId).toBe(existingHuman.id);
+    }
+
+    const decisionDirect = await service.decide({
+      conversationId: "conv-existing-human",
+      interpretation: interpretation({
+        type: "NEW_INTENT",
+        intent: "billing.plan_change",
+        confidence: 0.95,
+      }),
+    });
+    expect(decisionDirect.action).toBe("REQUEST_HUMAN");
+    if (decisionDirect.action === "REQUEST_HUMAN") {
+      expect(decisionDirect.caseId).toBe(existingHuman.id);
+    }
+  });
 });

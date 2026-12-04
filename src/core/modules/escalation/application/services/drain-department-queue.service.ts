@@ -164,12 +164,25 @@ export class DrainDepartmentQueueService {
         continue;
       }
 
-      // Asignar caso y pasar a HUMAN_ACTIVE
-      await this.deps.caseRepo.setAssignedAgent(escalation.caseId, chosenAgent.id);
+      // Asignar caso atómicamente solo si sigue sin dueño y pasar a HUMAN_ACTIVE
+      let expectedCaseVersion = aggregate.case.version;
+      if (typeof this.deps.caseRepo.claimUnassignedAgent === "function") {
+        const nextVersion = await this.deps.caseRepo.claimUnassignedAgent(
+          escalation.caseId,
+          chosenAgent.id,
+          aggregate.case.version,
+        );
+        if (nextVersion === null) {
+          continue;
+        }
+        expectedCaseVersion = nextVersion;
+      } else {
+        await this.deps.caseRepo.setAssignedAgent(escalation.caseId, chosenAgent.id);
+      }
 
       await this.deps.caseRepo.applyTransition({
         caseId: escalation.caseId,
-        expectedCaseVersion: aggregate.case.version,
+        expectedCaseVersion,
         expectedWorkflowVersion: aggregate.workflowInstance.version,
         status: "HUMAN_ACTIVE",
         context: aggregate.case.context,

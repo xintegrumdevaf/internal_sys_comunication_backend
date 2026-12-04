@@ -28,6 +28,7 @@ function build() {
     agentRepo,
     departmentRepo,
     auditRepo,
+    conversationRepo,
     logger: silentLogger,
   });
 
@@ -284,5 +285,98 @@ describe("Claim & Act on Triage Case by standard agent", () => {
     expect(claimed?.case.assignedAgentId).toBe(emilie.id);
     // Debe mantener Soporte porque NO era General ni triage
     expect(claimed?.case.departmentId).toBe(support.id);
+  });
+
+  it("reabre conversacion resuelta, limpia schedulingMetadata, cancela caso hermano y bloquea carrera al reclamar", async () => {
+    const { caseRepo, conversationRepo, escalationRepo, agentRepo, departmentRepo, claimCase } = build();
+    const billing = departmentRepo.seed({ slug: "facturacion", name: "Facturación" });
+    const otherAgent = agentRepo.seed({
+      name: "Otro Agente",
+      email: "otro@isp.local",
+      role: "agent",
+      primaryDepartmentId: billing.id,
+    });
+    const emilie = agentRepo.seed({
+      name: "Emilie Matiz",
+      email: "emilie@isp.local",
+      role: "agent",
+      primaryDepartmentId: billing.id,
+    });
+
+    const conversation = conversationRepo.createOpen();
+    await conversationRepo.setStatus(conversation.id, "resolved");
+
+    const { case: siblingCase } = await caseRepo.create({
+      conversationId: conversation.id,
+      workflowType: "GENERAL_INQUIRY",
+      departmentId: billing.id,
+      context: { workflowType: "GENERAL_INQUIRY", data: {} },
+      initialState: "HUMAN_ACTIVE",
+      expiresAt: null,
+    });
+    await caseRepo.setAssignedAgent(siblingCase.id, otherAgent.id);
+
+    const { case: targetCase } = await caseRepo.create({
+      conversationId: conversation.id,
+      workflowType: "BILLING_BALANCE",
+      departmentId: billing.id,
+      context: {
+        workflowType: "BILLING_BALANCE",
+        data: {},
+        schedulingMetadata: {
+          scheduledAt: new Date(Date.now() + 3600_000).toISOString(),
+          scheduleTag: "POSPUESTO",
+          scheduledByAgentId: otherAgent.id,
+          notifiedAt: null,
+        },
+      },
+      initialState: "ESCALATED",
+      expiresAt: null,
+    });
+    await escalationRepo.create({
+      caseId: targetCase.id,
+      departmentId: billing.id,
+      reason: "TECH_ISSUE",
+      summary: {
+        problem: "consulta",
+        workflow: "BILLING_BALANCE",
+        department: "Facturación",
+        status: "ESCALATED",
+        reason: "TECH_ISSUE",
+        completedSteps: [],
+        results: {},
+        pendingAction: "BILLING",
+        timeline: [],
+      },
+    });
+
+    await claimCase.execute({ caseId: targetCase.id, agentUserId: emilie.id });
+
+    const claimed = await caseRepo.findById(targetCase.id);
+    expect(claimed?.case.assignedAgentId).toBe(emilie.id);
+    expect(claimed?.case.context.schedulingMetadata).toBeUndefined();
+
+    const updatedConv = await conversationRepo.findById(conversation.id);
+    expect(updatedConv?.status).toBe("open");
+    expect(updatedConv?.activeCaseId).toBe(targetCase.id);
+
+    const siblingAfter = await caseRepo.findById(siblingCase.id);
+    expect(siblingAfter?.case.status).toBe("CANCELLED");
+
+    // Simular carrera: si un segundo agente intenta reclamar el mismo caso sin refrescar, falla limpio
+    const originalClaim = caseRepo.claimUnassignedAgent.bind(caseRepo);
+    caseRepo.claimUnassignedAgent = async () => null;
+    const { case: raceCase } = await caseRepo.create({
+      conversationId: conversationRepo.createOpen().id,
+      workflowType: "BILLING_BALANCE",
+      departmentId: billing.id,
+      context: { workflowType: "BILLING_BALANCE", data: {} },
+      initialState: "ESCALATED",
+      expiresAt: null,
+    });
+    await expect(
+      claimCase.execute({ caseId: raceCase.id, agentUserId: otherAgent.id }),
+    ).rejects.toThrow("El caso ya fue tomado por otro agente");
+    caseRepo.claimUnassignedAgent = originalClaim;
   });
 });

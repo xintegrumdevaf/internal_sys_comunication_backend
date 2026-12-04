@@ -193,6 +193,20 @@ export class CaseRepositoryFake implements CaseRepositoryPort {
     }
   }
 
+  async claimUnassignedAgent(
+    caseId: string,
+    agentId: string,
+    expectedVersion: number,
+  ): Promise<number | null> {
+    const caseEntity = this.cases.get(caseId);
+    if (!caseEntity || caseEntity.assignedAgentId !== null || caseEntity.version !== expectedVersion) {
+      return null;
+    }
+    const nextVersion = caseEntity.version + 1;
+    this.cases.set(caseId, { ...caseEntity, assignedAgentId: agentId, version: nextVersion });
+    return nextVersion;
+  }
+
   async getAutomationState(caseId: string): Promise<AutomationState | null> {
     return this.automationStates.get(caseId) ?? null;
   }

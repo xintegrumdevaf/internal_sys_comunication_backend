@@ -69,6 +69,16 @@ export interface CaseRepositoryPort {
 
   setAssignedAgent(caseId: string, agentId: string | null): Promise<void>;
 
+  /**
+   * Asigna atómicamente el caso solo si `assigned_agent_id IS NULL` y la versión coincide.
+   * Devuelve la nueva versión del caso, o `null` si otro agente/worker ganó la carrera.
+   */
+  claimUnassignedAgent?(
+    caseId: string,
+    agentId: string,
+    expectedVersion: number,
+  ): Promise<number | null>;
+
   getAutomationState(caseId: string): Promise<AutomationState | null>;
 
   /** Carga estados de automatización de múltiples casos en una sola consulta batch (opcional en fakes). */

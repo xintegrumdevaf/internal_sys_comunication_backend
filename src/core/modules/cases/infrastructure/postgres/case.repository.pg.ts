@@ -328,6 +328,21 @@ export class CaseRepositoryPg implements CaseRepositoryPort {
     ]);
   }
 
+  async claimUnassignedAgent(
+    caseId: string,
+    agentId: string,
+    expectedVersion: number,
+  ): Promise<number | null> {
+    const { rows } = await this.pool.query<{ version: number }>(
+      `UPDATE "case"
+       SET assigned_agent_id = $2, version = version + 1, updated_at = now()
+       WHERE id = $1 AND assigned_agent_id IS NULL AND version = $3
+       RETURNING version`,
+      [caseId, agentId, expectedVersion],
+    );
+    return rows[0]?.version ?? null;
+  }
+
   async getAutomationState(caseId: string): Promise<AutomationState | null> {
     const { rows } = await this.pool.query<AutomationStateRow>(
       `SELECT * FROM automation_state WHERE case_id = $1`,

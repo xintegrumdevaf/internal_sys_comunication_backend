@@ -420,7 +420,7 @@ export class ProcessBufferedMessagesUseCase {
             if (mType === "image") {
               bodyText = m.caption?.trim()
                 ? `[Foto adjunta: ${m.caption.trim()}]`
-                : "[Foto/comprobante enviado por el cliente]";
+                : "[Imagen enviada por el cliente]";
             } else if (mType === "document") {
               const docActor = m.direction === "outbound" ? "enviado al cliente" : "enviado por el cliente";
               bodyText = m.caption?.trim() || m.filename?.trim()
@@ -473,8 +473,8 @@ export class ProcessBufferedMessagesUseCase {
       // Si además reporta que no tiene internet, el soporte sigue teniendo prioridad.
       const customerText = text.replace(/\[[^\]]*Adjunto[^\]]*\]/gi, "").trim();
       const reportsOutage =
-        /no tengo internet|sin internet|sin servicio|no hay internet|luz roja|m[aá]s lento|no me funciona/i.test(
-          customerText,
+        /no tengo internet|sin internet|sin servicio|no hay internet|luz roja|foco rojo|m[aá]s lento|no me funciona|router|m[oó]dem|ont\b|fibra/i.test(
+          text,
         ) ||
         (interpretation.type !== "CANCEL" &&
           (interpretation.intent === "support.internet" ||
@@ -502,11 +502,25 @@ export class ProcessBufferedMessagesUseCase {
           (nowMs - m.createdAt.getTime()) <= RECENT_ATTACHMENT_WINDOW_MS,
       );
 
+      const hasBatchAudioOrVideo = messages.some((m) => {
+        const t = m.type.toLowerCase();
+        return t === "audio" || t === "voice" || t === "video";
+      });
+
+      const hasPriorSupportContext = priorChronological.some(
+        (m) =>
+          /router|m[oó]dem|ont\b|luz roja|foco rojo|sin internet|no tengo internet|soporte|aver[ií]a/i.test(
+            `${m.body ?? ""} ${m.caption ?? ""}`,
+          ),
+      );
+
       const isMinimalTokenOrBump =
-        /^[\.\?!,\-_·\s]+$/.test(text) ||
-        /^(aqu[ií]\s*(est[aá]|tiene|va)|ya\s*(lo\s*)?(envi[eé]|mand[eé]|pagan?|qued[oó])|listo|ah[ií]\s*est[aá]|revisen?)$/i.test(
-          customerText,
-        );
+        !hasBatchAudioOrVideo &&
+        !hasPriorSupportContext &&
+        (/^[\.\?!,\-_·\s]+$/.test(text) ||
+          /^(aqu[ií]\s*(est[aá]|tiene|va)|ya\s*(lo\s*)?(envi[eé]|mand[eé]|pagan?|qued[oó])|listo|ah[ií]\s*est[aá]|revisen?)$/i.test(
+            customerText,
+          ));
 
       const isNonBillingActiveCase =
         Boolean(activeAggregate) &&
@@ -515,10 +529,8 @@ export class ProcessBufferedMessagesUseCase {
 
       const isPaymentRelated =
         interpretation.intent === "billing.record_payment" ||
-        activeAggregate?.case.workflowType === "BILLING_BALANCE" ||
-        (!isNonBillingActiveCase &&
-          hasRecentInboundAttachment &&
-          (isMinimalTokenOrBump || interpretation.intent === "general.inquiry"));
+        (hasAttachedImageOrDoc && activeAggregate?.case.workflowType === "BILLING_BALANCE") ||
+        (!isNonBillingActiveCase && hasRecentInboundAttachment && isMinimalTokenOrBump);
 
       const hasAnyAttachment = hasAttachedImageOrDoc || hasRecentInboundAttachment;
 
@@ -1581,9 +1593,6 @@ export class ProcessBufferedMessagesUseCase {
           message.replyTo.filename ||
           (message.replyTo.type === "image" ? "foto/comprobante" : message.replyTo.type);
         parts.push(`[En respuesta a mensaje de ${quotedAuthor}: "${quotedText}"]`);
-        if (message.replyTo.type === "image" || message.replyTo.type === "document") {
-          receiptEntities.isReceipt = true;
-        }
       }
       if (message.isForwarded) {
         parts.push(`[Mensaje reenviado]`);
@@ -1603,12 +1612,17 @@ export class ProcessBufferedMessagesUseCase {
             mediaUrl,
             message.mimeType ?? "audio/ogg",
           );
-          if (transcript.trim()) parts.push(transcript.trim());
+          if (transcript.trim()) {
+            parts.push(transcript.trim());
+          } else {
+            parts.push("[Audio de voz enviado por el cliente]");
+          }
         } catch (error) {
           log.warn(
             { messageId: message.id, err: error instanceof Error ? error.message : String(error) },
-            "fallo transcribeAudio; se ignora el audio del lote",
+            "fallo transcribeAudio; se conserva referencia de audio en el lote",
           );
+          parts.push("[Audio de voz enviado por el cliente (no se pudo transcribir)]");
         }
         continue;
       }

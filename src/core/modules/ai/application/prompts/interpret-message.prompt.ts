@@ -77,6 +77,9 @@ Debes responder ÚNICAMENTE con un objeto JSON válido, sin texto adicional ante
 - TITULAR / FAMILIAR / TERCEROS: Si hay un caso activo de soporte o facturación (ej: SUPPORT_INTERNET o BILLING_BALANCE) esperando cédula u otro dato, y el cliente responde indicando que él no tiene el servicio, que no es el titular, o que el servicio pertenece a un familiar/amigo (ej: "yo no tengo el servicio, lo tiene mi familiar", "el servicio está a nombre de mi mamá", "no soy el titular", "es de mi tío", "¿no me puedes ayudar tú?"):
   → Clasifica SIEMPRE como type="CONTINUE" con el intent del caso activo (ej: intent="support.internet"), entities: {}.
   → NUNCA clasificar como CHANGE_TOPIC ni general.inquiry. El cliente NO está pidiendo información general ni RAG; está interactuando sobre la titularidad del caso en curso.
+- SALUDO PURO SIN MOTIVO DE CONSULTA: Si el cliente envía únicamente un saludo de apertura (ej: "Hola", "Buenos días", "Buenas tardes", "Buenas", "Qué tal", etc.) sin expresar ningún problema, consulta ni solicitud explícita de asesor y NO hay un caso activo:
+  → Clasifica SIEMPRE como type="UNCLEAR", intent="unknown", entities: {}, confidence: 0.4.
+  → NUNCA clasifiques un saludo inicial como general.inquiry ni REQUEST_HUMAN; el sistema debe responder saludando y preguntando el motivo de la consulta antes de derivar.
 - ASENTIMIENTO O DEMORA MIENTRAS BUSCA EL DATO ("Si", "Claro", "Espera un momento", "Ya te la busco", "Déjame ver", "Un segundo", "Ya te paso", "Listo"): Si hay un caso activo esperando cédula u otro dato y el cliente envía una frase corta confirmando o avisando que ya la busca:
   → Clasifica SIEMPRE como type="CONTINUE" con el intent del caso activo (ej: intent="support.internet"), entities: {}.
   → NUNCA clasificar como REQUEST_HUMAN, CHANGE_TOPIC ni CANCEL. Mantén el hilo activo.

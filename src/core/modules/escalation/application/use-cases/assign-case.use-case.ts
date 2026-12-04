@@ -1,5 +1,6 @@
 import {
   authorizationError,
+  businessError,
   notFound,
   validationError,
 } from "../../../../../shared/errors/domain-errors";
@@ -15,6 +16,11 @@ import type { MessageRepositoryPort } from "../../../conversations/application/p
 import type { ConversationRepositoryPort } from "../../../conversations/application/ports/conversation.repository.port";
 import type { RealtimeBroadcaster } from "../../../realtime/application/realtime-broadcaster";
 import type { DrainDepartmentQueueService } from "../services/drain-department-queue.service";
+import {
+  cancelSiblingNonTerminalCases,
+  clearSchedulingMetadata,
+  syncConversationOpenOnHandoff,
+} from "../services/case-handoff.helper";
 
 export type AssignCaseDeps = {
   caseRepo: CaseRepositoryPort;
@@ -85,21 +91,23 @@ export class AssignCaseUseCase {
       }
     }
 
-    const nextStatus =
-      aggregate.case.status === "COMPLETED" || aggregate.case.status === "CANCELLED"
-        ? aggregate.case.status
-        : "HUMAN_ACTIVE";
+    if (aggregate.case.status === "COMPLETED" || aggregate.case.status === "CANCELLED") {
+      throw businessError("No se puede asignar o reasignar un caso ya finalizado");
+    }
+
+    const nextContext = clearSchedulingMetadata(aggregate.case.context);
 
     if (
       departmentId !== aggregate.case.departmentId ||
-      nextStatus !== aggregate.case.status
+      aggregate.case.status !== "HUMAN_ACTIVE" ||
+      nextContext !== aggregate.case.context
     ) {
       await this.deps.caseRepo.applyTransition({
         caseId: aggregate.case.id,
         expectedCaseVersion: aggregate.case.version,
         expectedWorkflowVersion: aggregate.workflowInstance.version,
-        status: nextStatus,
-        context: aggregate.case.context,
+        status: "HUMAN_ACTIVE",
+        context: nextContext,
         currentState: aggregate.workflowInstance.currentState,
         departmentId,
         expiresAt: aggregate.case.expiresAt,
@@ -116,9 +124,20 @@ export class AssignCaseUseCase {
       reason: input.reassign ? "CASE_REASSIGNED" : "CASE_ASSIGNED",
     });
 
-    if (this.deps.conversationRepo) {
-      await this.deps.conversationRepo.setActiveCaseId(aggregate.case.conversationId, aggregate.case.id);
-    }
+    await syncConversationOpenOnHandoff(
+      this.deps.conversationRepo,
+      aggregate.case.conversationId,
+      aggregate.case.id,
+    );
+    await cancelSiblingNonTerminalCases({
+      caseRepo: this.deps.caseRepo,
+      escalationRepo: this.deps.escalationRepo,
+      conversationId: aggregate.case.conversationId,
+      keepCaseId: aggregate.case.id,
+      actorAgentId: actor.id,
+      reason: "SUPERSEDED_BY_CASE_ASSIGN",
+      logger: this.deps.logger,
+    });
 
     if (this.deps.broadcaster) {
       const conv = this.deps.conversationRepo
@@ -133,6 +152,10 @@ export class AssignCaseUseCase {
         type: "HUMAN_ASSIGNED",
         caseId: aggregate.case.id,
         agentUserId: target.id,
+        previousAgentUserId:
+          aggregate.case.assignedAgentId && aggregate.case.assignedAgentId !== target.id
+            ? aggregate.case.assignedAgentId
+            : null,
         conversationId: aggregate.case.conversationId,
         customerName: conv?.waProfileName ?? null,
         customerPhone: conv?.waPhone ?? null,

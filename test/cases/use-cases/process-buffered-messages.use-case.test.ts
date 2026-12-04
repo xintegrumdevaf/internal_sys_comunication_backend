@@ -2951,4 +2951,97 @@ describe("ProcessBufferedMessagesUseCase (docs/spec/05_BUILD_PLAN.md Etapa 2+5)"
     expect(whatsappSender.sent[0]!.body).toContain("¡Con mucho gusto!");
     expect(await caseRepo.listByConversation(conversation.id)).toHaveLength(1);
   });
+
+  it("no clasifica como comprobante de pago una foto de router con luz roja seguida de un audio (aunque falle la transcripción o sea consulta general)", async () => {
+    const scenario = buildScenario();
+    const {
+      caseRepo,
+      conversationRepo,
+      messageRepo,
+      whatsappSender,
+      advanceCase,
+      departmentResolver,
+      arbitrationService,
+      engine,
+      composeReply,
+    } = scenario;
+
+    const conversation = conversationRepo.createOpen();
+    let escalatedReason: string | null = null;
+    const escalationService = {
+      escalateExistingCase: async (input: { caseId: string; reason: string }) => {
+        escalatedReason = input.reason;
+        return { customerMessage: "" };
+      },
+      sendToTriage: async () => ({ customerMessage: "" }),
+    } as unknown as EscalationService;
+
+    const fakeAi = new FakeAIProvider();
+    fakeAi.extractReceiptImpl = async () => ({
+      isReceipt: false,
+      description: "router con luz roja LOS parpadeando",
+    });
+    fakeAi.transcribeAudio = async () => {
+      throw new Error("audio download timeout");
+    };
+
+    const useCase = new ProcessBufferedMessagesUseCase({
+      caseRepo,
+      conversationRepo,
+      messageRepo,
+      whatsappSender,
+      departmentResolver,
+      arbitrationService,
+      interpretationProvider: new QueuedInterpretationProvider([
+        {
+          type: "NEW_INTENT",
+          intent: "support.internet",
+          entities: {},
+          confidence: 0.9,
+        },
+        {
+          type: "UNCLEAR",
+          intent: "general.inquiry",
+          entities: {},
+          confidence: 0.4,
+        },
+      ]),
+      engine,
+      advanceCase,
+      composeReply,
+      transcribeAudio: new TranscribeAudioUseCase(fakeAi),
+      extractReceiptData: new ExtractReceiptDataUseCase(fakeAi),
+      escalationService,
+      logger: silentLogger,
+    });
+
+    // 1. Cliente envía foto del router con foco rojo
+    const routerImg = messageRepo.seedText(conversation.id, "", {
+      type: "image",
+      mediaId: "router-red-light-1",
+    });
+    await useCase.execute({
+      conversationId: conversation.id,
+      correlationId: "corr-router-img",
+      messages: [routerImg],
+    });
+
+    // 2. Cliente envía audio explicando el problema (simula fallo de transcripción)
+    const audioMsg = messageRepo.seedText(conversation.id, "", {
+      type: "audio",
+      mediaId: "audio-red-light-1",
+      mimeType: "audio/ogg",
+    });
+    await useCase.execute({
+      conversationId: conversation.id,
+      correlationId: "corr-router-audio",
+      messages: [audioMsg],
+    });
+
+    const cases = await caseRepo.listByConversation(conversation.id);
+    expect(cases.every((c) => c.workflowType !== "BILLING_BALANCE")).toBe(true);
+    expect(escalatedReason ?? "").not.toContain("Comprobante de pago adjunto");
+    const sentBodies = whatsappSender.sent.map((m) => m.body).join("\n");
+    expect(sentBodies).not.toContain("Estamos verificando tu comprobante de pago");
+  });
 });

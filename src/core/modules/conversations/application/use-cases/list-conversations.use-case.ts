@@ -95,7 +95,11 @@ export class ListConversationsUseCase {
   }
 
   async execute(filter: ListConversationsQuery): Promise<ConversationDto[]> {
-    const rawConversations = await this.conversationRepo.list({ status: filter.status });
+    const rawConversations = await this.conversationRepo.list({
+      status: filter.status,
+      limit: filter.limit,
+      offset: filter.offset,
+    });
     if (rawConversations.length === 0) return [];
 
     // Cargar casos por conversación en lote (evita N+1 por cada chat)

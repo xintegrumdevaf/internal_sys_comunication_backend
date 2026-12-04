@@ -3,6 +3,8 @@ import type { MessageAuthor } from "../../domain/message.entity";
 
 export type ListConversationsFilter = {
   status?: ConversationStatus;
+  limit?: number;
+  offset?: number;
 };
 
 export type ConversationSearchMatch = {

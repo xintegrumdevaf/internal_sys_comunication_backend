@@ -45,11 +45,12 @@ export class CaseArbitrationService {
 
     if (interpretation.type === "REQUEST_HUMAN") {
       const active = await this.caseRepo.findActiveByConversation(conversationId);
+      const pendingHuman = active ? null : await this.findPendingHumanCase(conversationId);
       const fallbackDepartmentId =
         dynamicRouting?.departmentId ?? (await this.resolveFallbackDepartmentId(interpretation.intent));
       return {
         action: "REQUEST_HUMAN",
-        caseId: active?.case.id ?? null,
+        caseId: active?.case.id ?? pendingHuman?.id ?? null,
         ...(fallbackDepartmentId ? { departmentId: fallbackDepartmentId } : {}),
         ...(dynamicRouting?.label ? { reason: dynamicRouting.label } : {}),
       };
@@ -72,11 +73,12 @@ export class CaseArbitrationService {
 
     if (meetsConfidence && (isHumanDirect || isIntentWithoutWorkflow)) {
       const reason = dynamicRouting?.label || interpretation.intent;
+      const pendingHuman = activeAggregate ? null : await this.findPendingHumanCase(conversationId);
       const fallbackDepartmentId =
         dynamicRouting?.departmentId ?? (await this.resolveFallbackDepartmentId(interpretation.intent));
       return {
         action: "REQUEST_HUMAN",
-        caseId: activeAggregate?.case.id ?? null,
+        caseId: activeAggregate?.case.id ?? pendingHuman?.id ?? null,
         ...(fallbackDepartmentId ? { departmentId: fallbackDepartmentId } : {}),
         ...(reason ? { reason } : {}),
       };
@@ -147,19 +149,25 @@ export class CaseArbitrationService {
     // - Si tiene un agente asignado (assignedAgentId) o esta en HUMAN_ACTIVE, mantener atencion humana.
     // - Si esta en ESCALATED sin agente asignado (pool/triage sin reclamar), y llega un NEW_INTENT valido
     //   con alta confianza, permitir activar el workflow automatizado para recopilar la informacion del cliente.
-    const allCases = await this.caseRepo.listByConversation(conversationId);
-    const pendingHumanCase = allCases.find(
-      (c) =>
-        !TERMINAL_CASE_STATUSES.includes(c.status) &&
-        !this.expirationService.isExpired(c) &&
-        (c.status === "HUMAN_ACTIVE" || c.status === "ESCALATED" || Boolean(c.assignedAgentId)),
-    );
+    const pendingHumanCase = await this.findPendingHumanCase(conversationId);
     if (pendingHumanCase) {
       return { action: "REQUEST_HUMAN", caseId: pendingHumanCase.id };
     }
 
     const resumeCaseId = await this.findResumableCaseId(conversationId, targetWorkflowType);
     return { action: "ACTIVATE", workflowType: targetWorkflowType, resumeCaseId, pauseCaseId: null };
+  }
+
+  private async findPendingHumanCase(conversationId: string) {
+    const allCases = await this.caseRepo.listByConversation(conversationId);
+    return (
+      allCases.find(
+        (c) =>
+          !TERMINAL_CASE_STATUSES.includes(c.status) &&
+          !this.expirationService.isExpired(c) &&
+          (c.status === "HUMAN_ACTIVE" || c.status === "ESCALATED" || Boolean(c.assignedAgentId)),
+      ) ?? null
+    );
   }
 
   private async resolveFallbackDepartmentId(intent: string): Promise<string | undefined> {

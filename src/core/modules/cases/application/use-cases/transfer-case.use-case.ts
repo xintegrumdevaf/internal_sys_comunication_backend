@@ -12,6 +12,11 @@ import type { AgentRepositoryPort } from "../../../departments/application/ports
 import type { MessageRepositoryPort } from "../../../conversations/application/ports/message.repository.port";
 import type { ConversationRepositoryPort } from "../../../conversations/application/ports/conversation.repository.port";
 import type { DrainDepartmentQueueService } from "../../../escalation/application/services/drain-department-queue.service";
+import {
+  cancelSiblingNonTerminalCases,
+  clearSchedulingMetadata,
+  syncConversationOpenOnHandoff,
+} from "../../../escalation/application/services/case-handoff.helper";
 
 export type TransferCaseDeps = {
   caseRepo: CaseRepositoryPort;
@@ -81,12 +86,14 @@ export class TransferCaseUseCase {
       ? aggregate.case.status
       : (assignedAgent ? "HUMAN_ACTIVE" : "ESCALATED");
 
+    const nextContext = clearSchedulingMetadata(aggregate.case.context);
+
     const result = await this.deps.caseRepo.applyTransition({
       caseId: aggregate.case.id,
       expectedCaseVersion: aggregate.case.version,
       expectedWorkflowVersion: aggregate.workflowInstance.version,
       status: nextStatus,
-      context: aggregate.case.context,
+      context: nextContext,
       currentState: aggregate.workflowInstance.currentState,
       departmentId: targetDeptId,
       expiresAt: aggregate.case.expiresAt,
@@ -154,59 +161,24 @@ export class TransferCaseUseCase {
       conversationId: aggregate.case.conversationId,
     });
 
-    if (this.deps.conversationRepo) {
-      await this.deps.conversationRepo.setActiveCaseId(aggregate.case.conversationId, aggregate.case.id);
-      await this.deps.conversationRepo.touchLastActivity(aggregate.case.conversationId);
+    if (!isTerminal) {
+      await syncConversationOpenOnHandoff(
+        this.deps.conversationRepo,
+        aggregate.case.conversationId,
+        aggregate.case.id,
+      );
+      await cancelSiblingNonTerminalCases({
+        caseRepo: this.deps.caseRepo,
+        escalationRepo: this.deps.escalationRepo,
+        conversationId: aggregate.case.conversationId,
+        keepCaseId: aggregate.case.id,
+        actorAgentId: input.agentUserId,
+        reason: "SUPERSEDED_BY_CASE_TRANSFER",
+        logger: this.deps.logger,
+      });
     }
-
-    // Cancelar cualquier caso hermano huérfano no terminal en la misma conversación
-    // para evitar múltiples casos ESCALATED/HUMAN_ACTIVE coexistiendo tras la transferencia.
-    if (!isTerminal && typeof this.deps.caseRepo.listByConversation === "function") {
-      const siblingCases = await this.deps.caseRepo.listByConversation(aggregate.case.conversationId);
-      for (const sibling of siblingCases) {
-        if (sibling.id === aggregate.case.id || TERMINAL_CASE_STATUSES.includes(sibling.status)) {
-          continue;
-        }
-        try {
-          const siblingAgg = await this.deps.caseRepo.findById(sibling.id);
-          if (!siblingAgg || TERMINAL_CASE_STATUSES.includes(siblingAgg.case.status)) {
-            continue;
-          }
-          await this.deps.caseRepo.applyTransition({
-            caseId: siblingAgg.case.id,
-            expectedCaseVersion: siblingAgg.case.version,
-            expectedWorkflowVersion: siblingAgg.workflowInstance.version,
-            status: "CANCELLED",
-            context: siblingAgg.case.context,
-            currentState: siblingAgg.workflowInstance.currentState,
-            expiresAt: null,
-          });
-          await this.deps.caseRepo.setAssignedAgent(siblingAgg.case.id, null);
-          await this.deps.caseRepo.setAutomationEnabled(siblingAgg.case.id, false, {
-            reason: "SUPERSEDED_BY_CASE_TRANSFER",
-            changedBy: input.agentUserId,
-          });
-          await this.deps.caseRepo.appendEvent(siblingAgg.case.id, "CASE_CANCELLED", {
-            reason: "SUPERSEDED_BY_CASE_TRANSFER",
-            transferredCaseId: aggregate.case.id,
-            agentUserId: input.agentUserId,
-          });
-          if (this.deps.escalationRepo) {
-            const siblingEsc = await this.deps.escalationRepo.findByCaseId(siblingAgg.case.id);
-            if (siblingEsc && siblingEsc.status !== "RESOLVED") {
-              await this.deps.escalationRepo.updateAssignment(siblingEsc.id, {
-                assignedAgentId: null,
-                status: "RESOLVED",
-              });
-            }
-          }
-        } catch (err) {
-          this.deps.logger.warn(
-            { err, caseId: aggregate.case.id, siblingCaseId: sibling.id },
-            "no se pudo cancelar caso hermano huérfano al transferir caso",
-          );
-        }
-      }
+    if (this.deps.conversationRepo) {
+      await this.deps.conversationRepo.touchLastActivity(aggregate.case.conversationId);
     }
 
     if (assignedAgent) {
@@ -313,6 +285,10 @@ export class TransferCaseUseCase {
           type: "HUMAN_ASSIGNED",
           caseId: aggregate.case.id,
           agentUserId: assignedAgent.id,
+          previousAgentUserId:
+            aggregate.case.assignedAgentId && aggregate.case.assignedAgentId !== assignedAgent.id
+              ? aggregate.case.assignedAgentId
+              : null,
           conversationId: aggregate.case.conversationId,
           customerName: conv?.waProfileName ?? null,
           customerPhone: conv?.waPhone ?? null,

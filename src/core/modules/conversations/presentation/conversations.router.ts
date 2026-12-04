@@ -69,7 +69,23 @@ export function createConversationsRouter(deps: ConversationsRouterDeps): Router
       const departmentId =
         typeof req.query.departmentId === "string" ? req.query.departmentId : undefined;
       const userId = typeof req.query.userId === "string" ? req.query.userId : undefined;
-      const conversations = await listConversations.execute({ status, departmentId, userId });
+      const rawLimit = typeof req.query.limit === "string" ? Number(req.query.limit) : undefined;
+      const rawOffset = typeof req.query.offset === "string" ? Number(req.query.offset) : undefined;
+      const limit =
+        rawLimit !== undefined && Number.isFinite(rawLimit) && rawLimit > 0
+          ? Math.min(Math.floor(rawLimit), 100)
+          : undefined;
+      const offset =
+        rawOffset !== undefined && Number.isFinite(rawOffset) && rawOffset >= 0
+          ? Math.floor(rawOffset)
+          : undefined;
+      const conversations = await listConversations.execute({
+        status,
+        departmentId,
+        userId,
+        limit,
+        offset,
+      });
       res.json({ data: conversations });
     } catch (error) {
       next(error);

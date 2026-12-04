@@ -1,11 +1,17 @@
 import { describe, expect, it } from "vitest";
 import { TransferCaseUseCase } from "../../../src/core/modules/cases/application/use-cases/transfer-case.use-case";
+import { ReplyAsHumanUseCase } from "../../../src/core/modules/conversations/application/use-cases/reply-as-human.use-case";
 import { AutoAssignAgentService } from "../../../src/core/modules/escalation/application/services/auto-assign-agent.service";
 import { RealtimeBroadcaster, type RealtimeEvent } from "../../../src/core/modules/realtime/application/realtime-broadcaster";
 import { EscalationRepositoryFake } from "../../../src/core/modules/escalation/infrastructure/postgres/escalation.repository.pg";
 import { CaseRepositoryFake } from "../fakes";
 import { AgentRepositoryFake, AuditRepositoryFake } from "../../support/agent-audit.fakes";
-import { DepartmentRepositoryFake, MessageRepositoryFake } from "../../support/fakes";
+import {
+  ConversationRepositoryFake,
+  DepartmentRepositoryFake,
+  MessageRepositoryFake,
+  WhatsAppSenderFake,
+} from "../../support/fakes";
 import { silentLogger } from "../../support/silent-logger";
 
 function buildTestStack() {
@@ -527,6 +533,133 @@ describe("TransferCaseUseCase - Auto-asignación al transferir de área", () => 
 
     const orphanEscAfter = await escalationRepo.findByCaseId(orphanCase.id);
     expect(orphanEscAfter?.status).toBe("RESOLVED");
+  });
+
+  it("reabre conversacion resuelta, limpia schedulingMetadata y permite responder de inmediato al agente receptor aunque este en pausa", async () => {
+    const {
+      caseRepo,
+      departmentRepo,
+      agentRepo,
+      auditRepo,
+      escalationRepo,
+      messageRepo,
+      broadcaster,
+      autoAssign,
+      billing,
+      support,
+    } = buildTestStack();
+    const conversationRepo = new ConversationRepositoryFake();
+    const whatsappSender = new WhatsAppSenderFake();
+
+    const transferWithConv = new TransferCaseUseCase({
+      caseRepo,
+      departmentRepo,
+      auditRepo,
+      logger: silentLogger,
+      autoAssign,
+      escalationRepo,
+      broadcaster,
+      messageRepo,
+      agentRepo,
+      conversationRepo,
+    });
+
+    const replyAsHuman = new ReplyAsHumanUseCase({
+      conversationRepo,
+      messageRepo,
+      whatsappSender,
+      auditRepo,
+      logger: silentLogger,
+      caseRepo,
+      agentRepo,
+      departmentRepo,
+    });
+
+    const previousAgent = agentRepo.seed({
+      name: "Agente Soporte",
+      email: "soporte@isp.local",
+      role: "agent",
+      primaryDepartmentId: support.id,
+      active: true,
+    });
+
+    const emilie = agentRepo.seed({
+      name: "Emilie Matiz",
+      email: "emilie@isp.local",
+      role: "agent",
+      primaryDepartmentId: billing.id,
+      active: true,
+      availabilityStatus: "paused",
+      autoAssignEnabled: false,
+    });
+
+    const conv = conversationRepo.createOpen({ waPhone: "593999111222" });
+    await conversationRepo.setStatus(conv.id, "resolved");
+
+    const { case: oldSibling } = await caseRepo.create({
+      conversationId: conv.id,
+      workflowType: "SUPPORT_INTERNET",
+      departmentId: support.id,
+      context: { workflowType: "SUPPORT_INTERNET", data: {} },
+      initialState: "VALIDATE_CLIENT",
+      expiresAt: null,
+    });
+    await caseRepo.applyTransition({
+      caseId: oldSibling.id,
+      expectedCaseVersion: oldSibling.version,
+      expectedWorkflowVersion: 1,
+      status: "HUMAN_ACTIVE",
+      context: oldSibling.context,
+      currentState: "VALIDATE_CLIENT",
+      expiresAt: null,
+    });
+    await caseRepo.setAssignedAgent(oldSibling.id, previousAgent.id);
+
+    const { case: targetCase } = await caseRepo.create({
+      conversationId: conv.id,
+      workflowType: "BILLING_BALANCE",
+      departmentId: billing.id,
+      context: {
+        workflowType: "BILLING_BALANCE",
+        data: {},
+        schedulingMetadata: {
+          scheduledAt: new Date(Date.now() + 3600_000).toISOString(),
+          scheduleTag: "POSPUESTO",
+          scheduledByAgentId: previousAgent.id,
+          notifiedAt: null,
+        },
+      },
+      initialState: "CHECK_BALANCE",
+      expiresAt: null,
+    });
+    await conversationRepo.setActiveCaseId(conv.id, oldSibling.id);
+
+    const transferred = await transferWithConv.execute({
+      caseId: targetCase.id,
+      toDepartmentId: billing.id,
+      toAgentId: emilie.id,
+      reason: "Requiere atención del área destino",
+      agentUserId: "user-admin",
+    });
+
+    expect(transferred.status).toBe("HUMAN_ACTIVE");
+    expect(transferred.assignedAgentId).toBe(emilie.id);
+    expect(transferred.context.schedulingMetadata).toBeUndefined();
+
+    const updatedConv = await conversationRepo.findById(conv.id);
+    expect(updatedConv?.status).toBe("open");
+    expect(updatedConv?.activeCaseId).toBe(targetCase.id);
+
+    const siblingAfter = await caseRepo.findById(oldSibling.id);
+    expect(siblingAfter?.case.status).toBe("CANCELLED");
+
+    const msg = await replyAsHuman.execute({
+      conversationId: conv.id,
+      agentUserId: emilie.id,
+      body: "hola!",
+    });
+    expect(msg.author).toBe("agent");
+    expect(msg.body).toBe("hola!");
   });
 });
 

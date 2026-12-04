@@ -195,6 +195,28 @@ function normalizeMessage(raw: WhatsAppInboundMessage, waProfileName: string | n
         filename: null,
       };
     }
+    case "contacts":
+    case "contact": {
+      const rawContacts = (raw as { contacts?: Array<{ name?: { formatted_name?: string; first_name?: string }; phones?: Array<{ phone?: string; wa_id?: string }> }> }).contacts;
+      const first = Array.isArray(rawContacts) ? rawContacts[0] : undefined;
+      const contactName =
+        first?.name?.formatted_name?.trim() ||
+        first?.name?.first_name?.trim() ||
+        "Contacto compartido";
+      const phones = (first?.phones ?? [])
+        .map((p) => (p.phone || p.wa_id || "").trim())
+        .filter(Boolean);
+      const body = phones.length > 0 ? `👤 ${contactName}\n📱 ${phones[0]}` : `👤 ${contactName}`;
+      return {
+        ...base,
+        type: "contact",
+        body,
+        mediaId: null,
+        mimeType: null,
+        caption: phones[0] ?? null,
+        filename: null,
+      };
+    }
     case "location": {
       const loc = raw.location;
       const lat = loc?.latitude;

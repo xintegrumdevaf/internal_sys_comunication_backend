@@ -179,7 +179,8 @@ export class GeminiAdapter implements AIProviderPort {
   async transcribeAudio(mediaUrl: string, mimeType: string): Promise<{ transcript: string }> {
     const started = Date.now();
     try {
-      const base64Data = await this.downloadMediaAsBase64(mediaUrl);
+      const { base64Data, detectedMimeType } = await this.downloadMediaAsBase64(mediaUrl, mimeType);
+      const effectiveMimeType = normalizeInlineMimeType(mimeType, detectedMimeType, "audio/ogg");
       const system = "Sos un transcriptor de audio profesional e inteligente. Transcribí el audio palabra por palabra. Si está en español, mantenelo en español. Si el audio está en otro idioma, transcribilo en ese mismo idioma (no lo traduzcas). Devolvé únicamente la transcripción limpia, sin comentarios ni explicaciones adicionales.";
       const user = "Transcribí este archivo de audio de forma limpia:";
       
@@ -191,7 +192,7 @@ export class GeminiAdapter implements AIProviderPort {
               { text: user },
               {
                 inlineData: {
-                  mimeType,
+                  mimeType: effectiveMimeType,
                   data: base64Data,
                 },
               },
@@ -208,7 +209,7 @@ export class GeminiAdapter implements AIProviderPort {
 
       const raw = await this.callGemini(payload, this.config.timeoutMs);
       this.logger.info(
-        { durationMs: Date.now() - started, mimeType },
+        { durationMs: Date.now() - started, mimeType: effectiveMimeType },
         "Gemini transcripcion de audio OK",
       );
       return { transcript: raw.trim() };
@@ -224,7 +225,8 @@ export class GeminiAdapter implements AIProviderPort {
   async extractReceiptData(mediaUrl: string, mimeType: string): Promise<ReceiptData> {
     const started = Date.now();
     try {
-      const base64Data = await this.downloadMediaAsBase64(mediaUrl);
+      const { base64Data, detectedMimeType } = await this.downloadMediaAsBase64(mediaUrl, mimeType);
+      const effectiveMimeType = normalizeInlineMimeType(mimeType, detectedMimeType, "image/jpeg");
       const system = "Sos un analizador y extractor visual de archivos multimedia (imágenes, videos y documentos) para una empresa proveedora de internet (ISP). Tu tarea es determinar con precisión el contenido del archivo adjunto y si corresponde a un comprobante de pago o a otro tema operativo (por ejemplo: video/foto de router o equipos de red, estado de luces del módem, cables de fibra, video/foto de televisor, captura de pantalla de speedtest, contrato, o comprobante de pago bancario).\n\n" +
         "Devolvé un único objeto JSON con los siguientes campos:\n" +
         "- isReceipt: booleano (true únicamente si el archivo muestra claramente un comprobante de pago, transferencia bancaria o depósito; false si muestra equipos, routers, cables, pantallas de TV o cualquier otra cosa operativa).\n" +
@@ -243,7 +245,7 @@ export class GeminiAdapter implements AIProviderPort {
               { text: user },
               {
                 inlineData: {
-                  mimeType,
+                  mimeType: effectiveMimeType,
                   data: base64Data,
                 },
               },
@@ -380,12 +382,18 @@ export class GeminiAdapter implements AIProviderPort {
     return payload;
   }
 
-  private async downloadMediaAsBase64(url: string): Promise<string> {
+  private async downloadMediaAsBase64(
+    url: string,
+    hintMimeType?: string,
+  ): Promise<{ base64Data: string; detectedMimeType: string | null }> {
     try {
       if (this.mediaStorage) {
-        const stored = await this.mediaStorage.ensureStored(url);
+        const stored = await this.mediaStorage.ensureStored(url, { mimeType: hintMimeType ?? null });
         if (stored) {
-          return stored.buffer.toString("base64");
+          return {
+            base64Data: stored.buffer.toString("base64"),
+            detectedMimeType: stored.contentType,
+          };
         }
       }
 
@@ -409,11 +417,15 @@ export class GeminiAdapter implements AIProviderPort {
       if (!response.ok) {
         throw new Error(`HTTP ${response.status}`);
       }
+      const detectedMimeType = response.headers.get("content-type");
       const buffer = Buffer.from(await response.arrayBuffer());
       if (this.mediaStorage) {
-        await this.mediaStorage.save(url, buffer, response.headers.get("content-type"));
+        await this.mediaStorage.save(url, buffer, detectedMimeType ?? hintMimeType ?? null);
       }
-      return buffer.toString("base64");
+      return {
+        base64Data: buffer.toString("base64"),
+        detectedMimeType,
+      };
     } catch (error) {
       throw new DomainError(
         "AI_ERROR",
@@ -633,4 +645,29 @@ function parseQualityAnalysis(raw: string): QualityAnalysis {
     efficiencyNotes,
     findings,
   };
+}
+
+/**
+ * Normaliza el MIME type enviado a Gemini `inlineData`:
+ * quita parámetros como `; codecs=opus` (frecuentes en notas de voz de Meta)
+ * y usa `detectedMimeType` o `fallback` cuando el tipo es genérico (`application/octet-stream`).
+ */
+export function normalizeInlineMimeType(
+  rawMimeType: string | null | undefined,
+  detectedMimeType: string | null | undefined,
+  fallback: string,
+): string {
+  const stripParams = (value: string | null | undefined): string =>
+    (value ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
+
+  const primary = stripParams(rawMimeType);
+  const detected = stripParams(detectedMimeType);
+
+  if (primary && primary !== "application/octet-stream") {
+    return primary;
+  }
+  if (detected && detected !== "application/octet-stream") {
+    return detected;
+  }
+  return fallback;
 }

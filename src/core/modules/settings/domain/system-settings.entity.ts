@@ -96,6 +96,22 @@ export const SessionSecuritySettingsSchema = z.object({
 
 export type SessionSecuritySettings = z.infer<typeof SessionSecuritySettingsSchema>;
 
+export const SettingsTabKeySchema = z.enum(["channels", "ai", "network", "coverage"]);
+export type SettingsTabKey = z.infer<typeof SettingsTabKeySchema>;
+
+export const SettingsAccessPolicySchema = z.object({
+  tabDepartments: z
+    .object({
+      channels: z.array(z.string().uuid()).default([]),
+      ai: z.array(z.string().uuid()).default([]),
+      network: z.array(z.string().uuid()).default([]),
+      coverage: z.array(z.string().uuid()).default([]),
+    })
+    .default({ channels: [], ai: [], network: [], coverage: [] }),
+});
+
+export type SettingsAccessPolicy = z.infer<typeof SettingsAccessPolicySchema>;
+
 /**
  * Estado general del setup para el onboarding inicial en frontend.
  */

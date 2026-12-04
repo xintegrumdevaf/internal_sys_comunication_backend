@@ -58,6 +58,7 @@ export type RealtimeEvent =
       type: "HUMAN_ASSIGNED";
       caseId: string;
       agentUserId: string;
+      previousAgentUserId?: string | null;
       conversationId?: string;
       customerName?: string | null;
       customerPhone?: string | null;
