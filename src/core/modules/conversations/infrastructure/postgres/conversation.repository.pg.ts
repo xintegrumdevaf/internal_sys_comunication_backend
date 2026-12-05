@@ -37,6 +37,8 @@ function mapRow(row: ConversationRow): Conversation {
   };
 }
 
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export class ConversationRepositoryPg implements ConversationRepositoryPort {
   constructor(private readonly pool: Pool) {}
 
@@ -177,7 +179,37 @@ export class ConversationRepositoryPg implements ConversationRepositoryPort {
       LEFT JOIN customer cust ON c.customer_id = cust.id OR (c.customer_id IS NULL AND c.wa_phone = cust.wa_phone)
     `;
     const params: unknown[] = [];
-    const whereClause = filter.status ? `WHERE c.status = $${params.push(filter.status)}` : "";
+    const conditions: string[] = [];
+
+    if (filter.status) {
+      conditions.push(`c.status = $${params.push(filter.status)}`);
+    }
+    if (filter.departmentId) {
+      if (!UUID_REGEX.test(filter.departmentId)) return [];
+      const deptParam = params.push(filter.departmentId);
+      conditions.push(
+        `EXISTS (SELECT 1 FROM "case" fc WHERE fc.conversation_id = c.id AND fc.department_id = $${deptParam}::uuid)`,
+      );
+    }
+    if (filter.userId && filter.userId !== "unassigned") {
+      if (!UUID_REGEX.test(filter.userId)) return [];
+      const userParam = params.push(filter.userId);
+      conditions.push(
+        `EXISTS (
+          SELECT 1 FROM "case" fc
+          WHERE fc.conversation_id = c.id
+            AND (
+              fc.assigned_agent_id = $${userParam}::uuid
+              OR (fc.context->>'closedByAgentId') = ($${userParam}::uuid)::text
+            )
+        )`,
+      );
+    }
+
+    const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+    const orderClause = filter.status
+      ? `ORDER BY c.last_activity_at DESC`
+      : `ORDER BY CASE WHEN c.status IN ('open', 'pending') THEN 0 ELSE 1 END, c.last_activity_at DESC`;
     const limitClause =
       typeof filter.limit === "number" && filter.limit > 0
         ? `LIMIT $${params.push(filter.limit)}`
@@ -188,7 +220,7 @@ export class ConversationRepositoryPg implements ConversationRepositoryPort {
         : "";
 
     const { rows } = await this.pool.query<ConversationRow>(
-      `${baseQuery} ${whereClause} ORDER BY c.last_activity_at DESC ${limitClause} ${offsetClause}`.trim(),
+      `${baseQuery} ${whereClause} ${orderClause} ${limitClause} ${offsetClause}`.trim(),
       params,
     );
     return rows.map(mapRow);
@@ -197,7 +229,22 @@ export class ConversationRepositoryPg implements ConversationRepositoryPort {
   async search(query: string, options?: { limit?: number }): Promise<ConversationSearchMatch[]> {
     const cleanQ = query.trim();
     if (!cleanQ) return [];
-    const limit = Math.min(options?.limit ?? 25, 50);
+    const limit = Math.min(options?.limit ?? 25, 100);
+    const digitsOnly = cleanQ.replace(/\D/g, "");
+    const normalizedPhoneDigits =
+      digitsOnly.length === 10 && digitsOnly.startsWith("0")
+        ? digitsOnly.slice(1)
+        : digitsOnly;
+    const hasPhoneDigits = normalizedPhoneDigits.length >= 4;
+
+    const params: unknown[] = [cleanQ, limit];
+    let phoneDigitsClause = "";
+    if (hasPhoneDigits) {
+      const digitsParam = params.push(normalizedPhoneDigits);
+      phoneDigitsClause = `
+        OR regexp_replace(c.wa_phone, '[^0-9]', '', 'g') ILIKE ('%' || $${digitsParam} || '%')
+        OR regexp_replace(COALESCE(cust.national_id, ''), '[^0-9]', '', 'g') ILIKE ('%' || $${digitsParam} || '%')`;
+    }
 
     const sql = `
       SELECT
@@ -223,6 +270,7 @@ export class ConversationRepositoryPg implements ConversationRepositoryPort {
         OR c.wa_profile_name ILIKE ('%' || $1 || '%')
         OR cust.full_name ILIKE ('%' || $1 || '%')
         OR cust.national_id ILIKE ('%' || $1 || '%')
+        ${phoneDigitsClause}
         OR m.id IS NOT NULL
       ORDER BY COALESCE(m.created_at, c.last_activity_at) DESC
       LIMIT $2
@@ -235,7 +283,7 @@ export class ConversationRepositoryPg implements ConversationRepositoryPort {
         matched_message_author?: MessageAuthor | null;
         matched_message_created_at?: Date | null;
       }
-    >(sql, [cleanQ, limit]);
+    >(sql, params);
 
     return rows.map((row) => ({
       conversation: mapRow(row),

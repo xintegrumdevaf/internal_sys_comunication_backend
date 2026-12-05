@@ -73,7 +73,7 @@ export function createConversationsRouter(deps: ConversationsRouterDeps): Router
       const rawOffset = typeof req.query.offset === "string" ? Number(req.query.offset) : undefined;
       const limit =
         rawLimit !== undefined && Number.isFinite(rawLimit) && rawLimit > 0
-          ? Math.min(Math.floor(rawLimit), 100)
+          ? Math.min(Math.floor(rawLimit), 500)
           : undefined;
       const offset =
         rawOffset !== undefined && Number.isFinite(rawOffset) && rawOffset >= 0
@@ -434,6 +434,7 @@ export function createConversationsRouter(deps: ConversationsRouterDeps): Router
         );
       }
       await deps.conversationRepo.setStatus(conversation.id, "closed");
+      await deps.conversationRepo.touchLastActivity(conversation.id);
       if (deps.messageRepo) {
         const sysMsg = await deps.messageRepo.insertOutbound({
           conversationId: conversation.id,

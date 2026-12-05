@@ -44,7 +44,10 @@ export class SearchConversationsUseCase {
     const cleanQ = input.query.trim();
     if (!cleanQ) return [];
 
-    const matches = await this.conversationRepo.search(cleanQ, { limit: input.limit ?? 25 });
+    const requestedLimit = input.limit ?? 25;
+    const hasCaseFilter = Boolean(input.departmentId || input.userId);
+    const fetchLimit = hasCaseFilter ? Math.min(requestedLimit * 4, 100) : requestedLimit;
+    const matches = await this.conversationRepo.search(cleanQ, { limit: fetchLimit });
     if (matches.length === 0) return [];
 
     const convIds = matches.map((m) => m.conversation.id);
@@ -58,6 +61,7 @@ export class SearchConversationsUseCase {
     const dtos: ConversationSearchResultDto[] = [];
 
     for (const { conversation: conv, matchedMessage } of matches) {
+      if (dtos.length >= requestedLimit) break;
       const cases = this.caseRepo ? await this.caseRepo.listByConversation(conv.id) : [];
       const { activeCase: activeAggregate, recordCase, filterCase } = resolveConversationCases(
         conv,
@@ -71,11 +75,17 @@ export class SearchConversationsUseCase {
       }
 
       if (input.userId) {
+        const recordCtx = recordCase?.context as Record<string, unknown> | undefined;
+        const effectiveFilterAgentId =
+          recordCase && !activeAggregate
+            ? ((recordCtx?.closedByAgentId as string | undefined) || recordCase.assignedAgentId)
+            : (filterCase?.assignedAgentId ?? null);
+
         if (input.userId === "unassigned") {
-          if (filterCase && filterCase.assignedAgentId !== null) {
+          if (filterCase && effectiveFilterAgentId !== null) {
             continue;
           }
-        } else if (!filterCase || filterCase.assignedAgentId !== input.userId) {
+        } else if (!filterCase || effectiveFilterAgentId !== input.userId) {
           continue;
         }
       }

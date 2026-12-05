@@ -95,8 +95,24 @@ export class ConversationRepositoryFake implements ConversationRepositoryPort {
     }
   }
 
-  async list(_filter: ListConversationsFilter): Promise<Conversation[]> {
-    return [...this.conversations.values()];
+  async list(filter: ListConversationsFilter): Promise<Conversation[]> {
+    let items = [...this.conversations.values()];
+    if (filter.status) {
+      items = items.filter((c) => c.status === filter.status);
+      items.sort((a, b) => b.lastActivityAt.getTime() - a.lastActivityAt.getTime());
+    } else {
+      items.sort((a, b) => {
+        const aActive = a.status === "open" || a.status === "pending" ? 0 : 1;
+        const bActive = b.status === "open" || b.status === "pending" ? 0 : 1;
+        if (aActive !== bActive) return aActive - bActive;
+        return b.lastActivityAt.getTime() - a.lastActivityAt.getTime();
+      });
+    }
+    const start = typeof filter.offset === "number" && filter.offset > 0 ? filter.offset : 0;
+    if (typeof filter.limit === "number" && filter.limit > 0) {
+      return items.slice(start, start + filter.limit);
+    }
+    return start > 0 ? items.slice(start) : items;
   }
 
   async setActiveCaseId(id: string, caseId: string | null): Promise<void> {

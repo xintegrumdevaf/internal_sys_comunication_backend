@@ -387,4 +387,108 @@ describe("ListConversationsUseCase - filtrado por caso activo", () => {
       agentName: "Erick Collaguazo",
     });
   });
+
+  it("no oculta conversaciones asignadas a un agente cuando limit es menor que las conversaciones recientes de otros agentes", async () => {
+    const conversationRepo = new ConversationRepositoryFake();
+    const messageRepo = new MessageRepositoryFake();
+    const caseRepo = new CaseRepositoryFake();
+
+    const now = Date.now();
+
+    // Caso de Erick Collaguazo de hace 1 hora (posición #55 globalmente)
+    const erickConv = conversationRepo.createOpen({
+      id: "conv-erick-alwin",
+      waPhone: "593998296600",
+      status: "open",
+      lastActivityAt: new Date(now - 60 * 60 * 1000),
+    });
+    messageRepo.seedText(erickConv.id, "Ok");
+    const { case: erickCase } = await caseRepo.create({
+      conversationId: erickConv.id,
+      workflowType: "SUPPORT_INTERNET",
+      departmentId: "dept-soporte",
+      context: emptyContextFor("SUPPORT_INTERNET"),
+      initialState: "HUMAN_ACTIVE",
+      expiresAt: null,
+    });
+    await caseRepo.setAssignedAgent(erickCase.id, "agent-erick");
+    await conversationRepo.setActiveCaseId(erickConv.id, erickCase.id);
+
+    // 50 conversaciones más recientes de otros agentes / resueltas
+    for (let i = 0; i < 50; i += 1) {
+      const otherConv = conversationRepo.createOpen({
+        id: `conv-other-${i}`,
+        waPhone: `593990000${String(i).padStart(3, "0")}`,
+        status: i % 2 === 0 ? "open" : "resolved",
+        lastActivityAt: new Date(now - i * 1000),
+      });
+      messageRepo.seedText(otherConv.id, `Mensaje ${i}`);
+      const { case: otherCase } = await caseRepo.create({
+        conversationId: otherConv.id,
+        workflowType: "BILLING_BALANCE",
+        departmentId: "dept-cartera",
+        context: emptyContextFor("BILLING_BALANCE"),
+        initialState: "START",
+        expiresAt: null,
+      });
+      await caseRepo.setAssignedAgent(otherCase.id, "agent-other");
+      await conversationRepo.setActiveCaseId(otherConv.id, otherCase.id);
+    }
+
+    const listUseCase = new ListConversationsUseCase(conversationRepo, messageRepo, caseRepo);
+
+    // Con limit=40 y filtro userId=agent-erick, DEBE seguir apareciendo la conversación de Erick
+    const erickList = await listUseCase.execute({
+      userId: "agent-erick",
+      limit: 40,
+      offset: 0,
+    });
+    expect(erickList).toHaveLength(1);
+    expect(erickList[0]!.id).toBe("conv-erick-alwin");
+    expect(erickList[0]!.activeCase?.assignedAgentId).toBe("agent-erick");
+
+    // Y con filtro departmentId=dept-soporte y limit=40, también debe aparecer
+    const soporteList = await listUseCase.execute({
+      departmentId: "dept-soporte",
+      limit: 40,
+      offset: 0,
+    });
+    expect(soporteList).toHaveLength(1);
+    expect(soporteList[0]!.id).toBe("conv-erick-alwin");
+  });
+
+  it("prioriza conversaciones abiertas y en espera (pending) por encima de resueltas cuando no se especifica status", async () => {
+    const conversationRepo = new ConversationRepositoryFake();
+    const messageRepo = new MessageRepositoryFake();
+    const caseRepo = new CaseRepositoryFake();
+
+    const now = Date.now();
+
+    // Conversación en espera (agendada ayer)
+    const pendingConv = conversationRepo.createOpen({
+      id: "conv-pending-yesterday",
+      waPhone: "593991112223",
+      status: "pending",
+      lastActivityAt: new Date(now - 24 * 60 * 60 * 1000),
+    });
+    messageRepo.seedText(pendingConv.id, "Nos vemos mañana");
+
+    // 45 conversaciones resueltas hoy
+    for (let i = 0; i < 45; i += 1) {
+      const resolved = conversationRepo.createOpen({
+        id: `conv-resolved-${i}`,
+        waPhone: `593980001${String(i).padStart(3, "0")}`,
+        status: "resolved",
+        lastActivityAt: new Date(now - i * 1000),
+      });
+      messageRepo.seedText(resolved.id, "Gracias");
+    }
+
+    const listUseCase = new ListConversationsUseCase(conversationRepo, messageRepo, caseRepo);
+    const firstPage = await listUseCase.execute({ limit: 40, offset: 0 });
+
+    expect(firstPage).toHaveLength(40);
+    expect(firstPage[0]!.id).toBe("conv-pending-yesterday");
+    expect(firstPage[0]!.status).toBe("pending");
+  });
 });

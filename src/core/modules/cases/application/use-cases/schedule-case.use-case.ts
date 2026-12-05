@@ -69,7 +69,12 @@ export class ScheduleCaseUseCase {
     });
 
     if (this.deps.conversationRepo) {
+      await this.deps.conversationRepo.setActiveCaseId(
+        aggregate.case.conversationId,
+        aggregate.case.id,
+      );
       await this.deps.conversationRepo.setStatus(aggregate.case.conversationId, "pending");
+      await this.deps.conversationRepo.touchLastActivity(aggregate.case.conversationId);
     }
 
     await this.deps.caseRepo.setAutomationEnabled(aggregate.case.id, false, {

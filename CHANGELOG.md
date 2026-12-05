@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Added & Changed
+- **Corrección de paginación/filtrado por agente y departamento, visibilidad de `En espera` y búsqueda normalizada de teléfonos (`conversation.repository.port.ts`, `conversation.repository.pg.ts`, `list-conversations.use-case.ts`, `search-conversations.use-case.ts`, `conversations.router.ts`, `complete-case.use-case.ts`, `schedule-case.use-case.ts`, `list-conversations.use-case.test.ts`, `fakes.ts`)**:
+  - Pre-filtrado en SQL por `departmentId` y `userId` (`assigned_agent_id` o `closedByAgentId`) y aplicación de `limit`/`offset` únicamente **después** de evaluar `resolveConversationCases`, evitando que conversaciones asignadas a un agente o de un área desaparezcan al quedar fuera de los primeros `N` chats globales.
+  - Priorización de conversaciones activas (`open` y `pending`) por encima de `resolved`/`closed` cuando no se envía `status`, y ampliación del límite máximo de `GET /api/conversations` a `500`.
+  - Normalización de dígitos en `ConversationRepositoryPg.search` (`regexp_replace`) para que teléfonos con formato (`+593 998 296 600` o `0998296600`) encuentren coincidencias en PostgreSQL, junto con ampliación del pool de candidatos antes de filtrar por agente/área.
+  - Actualización de `last_activity_at` al completar (`CompleteCaseUseCase`), poner en espera (`ScheduleCaseUseCase`, asegurando también `active_case_id`) o cerrar (`POST /api/conversations/:id/close`) un caso/conversación para mantenerlo inmediatamente visible en su pestaña destino.
+  - Agregados tests de regresión en `list-conversations.use-case.test.ts` (agente fuera del top 40 global y conversación `pending` frente a `resolved` recientes).
 - **Endurecimiento de transferencias, claim, asignación atómica y arbitraje IA (`transfer-case.use-case.ts`, `claim-case.use-case.ts`, `assign-case.use-case.ts`, `case-handoff.helper.ts`, `escalation.service.ts`, `case-arbitration.service.ts`, `case.repository.pg.ts`, `realtime-broadcaster.ts`, `reply-as-human.use-case.ts`)**:
   - Reapertura automática de conversaciones `resolved`/`closed`, limpieza de `schedulingMetadata` y cancelación con reintento de casos hermanos al transferir, reclamar o reasignar, evitando bloqueos `"No puedes actuar sobre un caso asignado a otro agente"`.
   - Asignación atómica `claimUnassignedAgent` con optimistic locking para eliminar carreras entre `ClaimCase`, `DrainDepartmentQueueService`, `EscalatedQueueOverflowService` y `tryAutoAssign`.

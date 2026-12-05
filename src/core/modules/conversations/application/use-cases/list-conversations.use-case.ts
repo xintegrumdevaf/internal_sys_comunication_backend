@@ -95,10 +95,17 @@ export class ListConversationsUseCase {
   }
 
   async execute(filter: ListConversationsQuery): Promise<ConversationDto[]> {
+    const hasCaseLevelFilter = Boolean(filter.departmentId || filter.userId);
+
+    // Nunca aplicar LIMIT/OFFSET en SQL antes de filtrar por departmentId/userId,
+    // porque truncaría los resultados globales antes de evaluar el caso activo y
+    // haría desaparecer conversaciones asignadas o de un área específica.
     const rawConversations = await this.conversationRepo.list({
       status: filter.status,
-      limit: filter.limit,
-      offset: filter.offset,
+      departmentId: filter.departmentId,
+      userId: filter.userId,
+      limit: hasCaseLevelFilter ? undefined : filter.limit,
+      offset: hasCaseLevelFilter ? undefined : filter.offset,
     });
     if (rawConversations.length === 0) return [];
 
@@ -127,11 +134,17 @@ export class ListConversationsUseCase {
       }
 
       if (filter.userId) {
+        const recordCtx = recordCase?.context as Record<string, unknown> | undefined;
+        const effectiveFilterAgentId =
+          recordCase && !activeAggregate
+            ? ((recordCtx?.closedByAgentId as string | undefined) || recordCase.assignedAgentId)
+            : (filterCase?.assignedAgentId ?? null);
+
         if (filter.userId === "unassigned") {
-          if (filterCase && filterCase.assignedAgentId !== null) {
+          if (filterCase && effectiveFilterAgentId !== null) {
             continue;
           }
-        } else if (!filterCase || filterCase.assignedAgentId !== filter.userId) {
+        } else if (!filterCase || effectiveFilterAgentId !== filter.userId) {
           continue;
         }
       }
@@ -141,11 +154,32 @@ export class ListConversationsUseCase {
 
     if (resolvedItems.length === 0) return [];
 
-    const activeCaseIds = resolvedItems
+    if (!filter.status) {
+      resolvedItems.sort((a, b) => {
+        const aActive = a.conv.status === "open" || a.conv.status === "pending" ? 0 : 1;
+        const bActive = b.conv.status === "open" || b.conv.status === "pending" ? 0 : 1;
+        if (aActive !== bActive) return aActive - bActive;
+        return b.conv.lastActivityAt.getTime() - a.conv.lastActivityAt.getTime();
+      });
+    }
+
+    const pageStart = hasCaseLevelFilter && typeof filter.offset === "number" && filter.offset > 0
+      ? filter.offset
+      : 0;
+    const pageItems =
+      hasCaseLevelFilter && typeof filter.limit === "number" && filter.limit > 0
+        ? resolvedItems.slice(pageStart, pageStart + filter.limit)
+        : pageStart > 0
+          ? resolvedItems.slice(pageStart)
+          : resolvedItems;
+
+    if (pageItems.length === 0) return [];
+
+    const activeCaseIds = pageItems
       .map((item) => item.activeAggregate?.id)
       .filter((id): id is string => Boolean(id));
 
-    const convIds = resolvedItems.map((item) => item.conv.id);
+    const convIds = pageItems.map((item) => item.conv.id);
     const [lastMap, slaTimestampsMap, automationMap, agentsList, departmentsList] =
       await Promise.all([
         this.messageRepo.findLastByConversationIds(convIds),
@@ -154,14 +188,14 @@ export class ListConversationsUseCase {
           : Promise.resolve(new Map()),
         this.loadAutomationMap(activeCaseIds),
         this.agentRepo ? this.agentRepo.list() : Promise.resolve([]),
-      this.departmentRepo ? this.departmentRepo.list() : Promise.resolve([]),
-    ]);
+        this.departmentRepo ? this.departmentRepo.list() : Promise.resolve([]),
+      ]);
 
     const agentById = new Map(agentsList.map((a) => [a.id, a]));
     const deptById = new Map(departmentsList.map((d) => [d.id, d]));
     const dtos: ConversationDto[] = [];
 
-    for (const { conv, activeAggregate, recordCase } of resolvedItems) {
+    for (const { conv, activeAggregate, recordCase } of pageItems) {
       const last = lastMap.get(conv.id) ?? null;
       let activeCaseDto: ConversationDto["activeCase"] = null;
       let lastAttendedBy: ConversationDto["lastAttendedBy"] = null;

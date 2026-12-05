@@ -94,6 +94,7 @@ export class CompleteCaseUseCase {
     });
     await this.deps.conversationRepo.setActiveCaseId(aggregate.case.conversationId, null);
     await this.deps.conversationRepo.setStatus(aggregate.case.conversationId, "resolved");
+    await this.deps.conversationRepo.touchLastActivity(aggregate.case.conversationId);
 
     // Cerrar cualquier otro caso no terminal huérfano en la misma conversación para
     // evitar que quede listado como HUMAN_ACTIVE/ESCALATED tras resolver la conversación.

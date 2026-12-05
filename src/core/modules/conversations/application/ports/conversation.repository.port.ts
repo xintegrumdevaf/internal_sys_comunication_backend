@@ -3,6 +3,9 @@ import type { MessageAuthor } from "../../domain/message.entity";
 
 export type ListConversationsFilter = {
   status?: ConversationStatus;
+  /** Hints opcionales para pre-filtrar candidatos en SQL antes de aplicar resolveConversationCases. */
+  departmentId?: string;
+  userId?: string;
   limit?: number;
   offset?: number;
 };
