@@ -52,8 +52,8 @@ No está bajo `/api`.
 | `DELETE` | `/api/departments/cases/:caseId` | sesión de `role=admin` | Elimina un caso configurado de un departamento |
 | `GET` | `/api/agents` | sesión | Lista agentes (incluye `id`, `role`, `primaryDepartmentId`) |
 | `POST` | `/api/agents` | sesión de `role=admin` | Crea un agente. Body: `{ name, email, role?, primaryDepartmentId? }` → `{ agent, temporaryPassword }` |
-| `PUT` | `/api/agents/:id` | sesión de `role=admin` | Edita un agente. Body: `{ name?, email?, role?, primaryDepartmentId?, active? }` |
-| `DELETE` | `/api/agents/:id` | sesión de `role=admin` | Desactiva un agente (soft delete). No permite quedarse sin ningún admin activo |
+| `PUT` | `/api/agents/:id` | sesión de `role=admin` | Edita un agente. Body: `{ name?, email?, role?, primaryDepartmentId?, departmentIds?, active?, autoAssignEnabled? }`. Al cambiar departamentos depura automáticamente `activeDepartmentIds` para evitar colas huérfanas |
+| `DELETE` | `/api/agents/:id` | sesión de `role=admin` | Desactiva un agente (soft delete) y apaga `autoAssignEnabled`/`availabilityStatus`. No permite quedarse sin ningún admin activo |
 | `POST` | `/api/agents/:id/reset-password` | sesión de `role=admin` | Nueva contraseña temporal → `{ agent, temporaryPassword }` |
 
 ### Modelo de Casos por Departamento (`cases`)

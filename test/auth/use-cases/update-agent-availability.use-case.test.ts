@@ -132,4 +132,29 @@ describe("UpdateAgentAvailabilityUseCase & Auto-Assign Load Balancer", () => {
     const pickedSalesAfter = await balancer.pickAgentForDepartment(sales.id);
     expect(pickedSalesAfter?.id).toBe(substituteAgent.id);
   });
+
+  it("sanea activeDepartmentIds huerfanos al cambiar disponibilidad aunque no se reenvie la lista", async () => {
+    const agentRepo = new AgentRepositoryFake();
+    const departmentRepo = new DepartmentRepositoryFake();
+    const sales = departmentRepo.seed({ slug: "sales", name: "Ventas" });
+    const billing = departmentRepo.seed({ slug: "billing", name: "Facturación" });
+
+    const maria = agentRepo.seed({
+      name: "Maria Sanchez",
+      email: "maria@isp.local",
+      role: "manager",
+      primaryDepartmentId: sales.id,
+      departmentIds: [sales.id],
+      activeDepartmentIds: [sales.id, billing.id],
+      autoAssignEnabled: false,
+    });
+
+    const useCase = new UpdateAgentAvailabilityUseCase({ agentRepo, logger: silentLogger });
+    const updated = await useCase.execute({
+      agentId: maria.id,
+      autoAssignEnabled: true,
+    });
+
+    expect(updated.activeDepartmentIds).toEqual([sales.id]);
+  });
 });

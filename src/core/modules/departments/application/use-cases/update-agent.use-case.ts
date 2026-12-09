@@ -5,6 +5,7 @@ import type { Agent } from "../../domain/agent.entity";
 import type { DepartmentRepositoryPort } from "../ports/department.repository.port";
 import type { AgentRepositoryPort, UpdateAgentPatch } from "../ports/agent.repository.port";
 import { assertKeepsAtLeastOneActiveAdmin } from "./agent-guardrails";
+import { pruneActiveDepartmentIds } from "../services/agent-department-scope.helper";
 
 export type UpdateAgentInput = {
   agentId: string;
@@ -75,6 +76,37 @@ export class UpdateAgentUseCase {
       active: patch.active,
       role: patch.role,
     });
+
+    const nextPrimaryDepartmentId =
+      patch.primaryDepartmentId !== undefined
+        ? patch.primaryDepartmentId
+        : current.primaryDepartmentId;
+    const nextDepartmentIds =
+      patch.departmentIds !== undefined ? patch.departmentIds : current.departmentIds;
+
+    if (
+      patch.primaryDepartmentId !== undefined ||
+      patch.departmentIds !== undefined ||
+      patch.activeDepartmentIds !== undefined
+    ) {
+      const candidateActive =
+        patch.activeDepartmentIds !== undefined
+          ? patch.activeDepartmentIds
+          : current.activeDepartmentIds;
+      const pruned = pruneActiveDepartmentIds(
+        candidateActive,
+        nextPrimaryDepartmentId,
+        nextDepartmentIds,
+      );
+      if (pruned !== undefined) {
+        patch.activeDepartmentIds = pruned;
+      }
+    }
+
+    if (patch.active === false) {
+      patch.autoAssignEnabled = false;
+      patch.availabilityStatus = "offline";
+    }
 
     const updated = await this.deps.agentRepo.update(current.id, patch);
 

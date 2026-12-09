@@ -12,6 +12,7 @@ import type { CaseContext } from "../../../cases/domain/contexts/case-context";
 import type { RealtimeBroadcaster } from "../../../realtime/application/realtime-broadcaster";
 import type { SystemSettingsService } from "../../../settings/application/services/system-settings.service";
 import type { AutoAssignAgentService } from "./auto-assign-agent.service";
+import { isAgentEligibleForDepartmentQueue } from "../../../departments/application/services/agent-department-scope.helper";
 
 export type EscalatedQueueOverflowDeps = {
   escalationRepo: EscalationRepositoryPort;
@@ -114,21 +115,12 @@ export class EscalatedQueueOverflowService {
         continue;
       }
 
-      if (agent.activeDepartmentIds !== undefined) {
-        if (agent.activeDepartmentIds.includes(departmentId)) {
-          found = true;
-          break;
-        }
-        continue;
-      }
-
-      if (agent.primaryDepartmentId === departmentId) {
-        found = true;
-        break;
-      }
-
-      const belongs = await this.deps.agentRepo.belongsToDepartment(agent.id, departmentId);
-      if (belongs) {
+      const isEligible = await isAgentEligibleForDepartmentQueue(
+        agent,
+        departmentId,
+        this.deps.agentRepo,
+      );
+      if (isEligible) {
         found = true;
         break;
       }
@@ -139,13 +131,7 @@ export class EscalatedQueueOverflowService {
   }
 
   private async managerBelongsToDept(m: Agent, departmentId: string): Promise<boolean> {
-    if (m.activeDepartmentIds !== undefined) {
-      return m.activeDepartmentIds.includes(departmentId);
-    }
-    if (m.primaryDepartmentId === departmentId) {
-      return true;
-    }
-    return this.deps.agentRepo.belongsToDepartment(m.id, departmentId);
+    return isAgentEligibleForDepartmentQueue(m, departmentId, this.deps.agentRepo);
   }
 
   private async pickConnectedManager(

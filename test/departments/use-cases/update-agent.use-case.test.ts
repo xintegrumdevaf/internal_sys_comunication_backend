@@ -159,4 +159,49 @@ describe("UpdateAgentUseCase (docs/spec/06_BACKEND_GAPS.md §1 PUT /api/agents/:
     expect(updated.departmentIds).toEqual([support.id, sales.id, billing.id]);
     expect(await agentRepo.belongsToDepartment(agent.id, sales.id)).toBe(true);
   });
+
+  it("depura activeDepartmentIds cuando se revoca un departamento del agente", async () => {
+    const { agentRepo, departmentRepo, useCase } = build();
+    const sales = departmentRepo.seed({ slug: "sales", name: "Ventas" });
+    const billing = departmentRepo.seed({ slug: "billing", name: "Facturación" });
+
+    const maria = agentRepo.seed({
+      name: "Maria Sanchez",
+      email: "maria@isp.local",
+      role: "manager",
+      primaryDepartmentId: sales.id,
+      departmentIds: [sales.id, billing.id],
+      activeDepartmentIds: [sales.id, billing.id],
+      autoAssignEnabled: true,
+    });
+
+    const updated = await useCase.execute({
+      agentId: maria.id,
+      patch: { primaryDepartmentId: sales.id, departmentIds: [sales.id] },
+      actorId: "admin-1",
+    });
+
+    expect(updated.departmentIds).toEqual([sales.id]);
+    expect(updated.activeDepartmentIds).toEqual([sales.id]);
+    expect(await agentRepo.belongsToDepartment(maria.id, billing.id)).toBe(false);
+  });
+
+  it("apaga autoAssignEnabled y marca offline al desactivar un agente", async () => {
+    const { agentRepo, useCase } = build();
+    const agent = agentRepo.seed({
+      name: "Agente",
+      email: "agente@isp.local",
+      autoAssignEnabled: true,
+    });
+
+    const updated = await useCase.execute({
+      agentId: agent.id,
+      patch: { active: false },
+      actorId: "admin-1",
+    });
+
+    expect(updated.active).toBe(false);
+    expect(updated.autoAssignEnabled).toBe(false);
+    expect(updated.availabilityStatus).toBe("offline");
+  });
 });

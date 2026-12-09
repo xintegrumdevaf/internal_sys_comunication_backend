@@ -408,4 +408,41 @@ describe("EscalatedQueueOverflowService", () => {
     expect(updatedCase?.case.status).toBe("HUMAN_ACTIVE");
     expect(updatedCase?.case.assignedAgentId).toBe(billingManager.id);
   });
+
+  it("no asigna por overflow a un manager si el departamento ya fue revocado aunque quede en activeDepartmentIds", async () => {
+    const h = createHarness({ maxConcurrent: 2 });
+    const billingDept = h.departmentRepo.seed({
+      slug: "cartera",
+      name: "Facturación",
+    });
+    const salesDept = h.departmentRepo.seed({
+      slug: "ventas",
+      name: "Ventas",
+    });
+
+    const maria = h.agentRepo.seed({
+      name: "Maria Sanchez",
+      email: "maria@isp.local",
+      role: "manager",
+      primaryDepartmentId: salesDept.id,
+      departmentIds: [salesDept.id],
+      activeDepartmentIds: [salesDept.id, billingDept.id],
+      autoAssignEnabled: true,
+      availabilityStatus: "available",
+    });
+    h.connected.add(maria.id);
+
+    const billingCase = await seedEscalatedCase(
+      h,
+      billingDept.id,
+      new Date(now.getTime() - 45 * 60_000),
+    );
+
+    const count = await h.overflowService.overflowStaleQueues(now);
+    expect(count).toBe(0);
+
+    const updatedCase = await h.caseRepo.findById(billingCase.caseId);
+    expect(updatedCase?.case.status).toBe("ESCALATED");
+    expect(updatedCase?.case.assignedAgentId).toBeNull();
+  });
 });

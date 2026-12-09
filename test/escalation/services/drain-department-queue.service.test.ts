@@ -373,4 +373,35 @@ describe("DrainDepartmentQueueService & Concurrency Cap (Paced FIFO Dispatch)", 
     const counts = await caseRepo.countActiveCasesByAgent([agent.id]);
     expect(counts[agent.id]).toBe(0);
   });
+
+  it("no drena casos de un departamento revocado aunque su ID persista en activeDepartmentIds", async () => {
+    const { departmentRepo, agentRepo, caseRepo, escalationRepo, connected, drainService } =
+      buildTestHarness();
+
+    const salesDept = departmentRepo.seed({ slug: "sales", name: "Ventas", maxConcurrentCases: 4 });
+    const billingDept = departmentRepo.seed({
+      slug: "billing",
+      name: "Facturación",
+      maxConcurrentCases: 4,
+    });
+
+    const maria = agentRepo.seed({
+      name: "Maria Sanchez",
+      email: "maria@isp.local",
+      role: "manager",
+      primaryDepartmentId: salesDept.id,
+      departmentIds: [salesDept.id],
+      activeDepartmentIds: [salesDept.id, billingDept.id],
+      autoAssignEnabled: true,
+    });
+    connected.add(maria.id);
+
+    await seedEscalatedCase(caseRepo, escalationRepo, billingDept.id);
+
+    expect(await drainService.drainQueueForDepartment(billingDept.id)).toBe(0);
+    expect(await drainService.drainQueueForAgent(maria.id)).toBe(0);
+
+    const counts = await caseRepo.countActiveCasesByAgent([maria.id]);
+    expect(counts[maria.id]).toBe(0);
+  });
 });

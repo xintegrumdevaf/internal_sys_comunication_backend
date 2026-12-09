@@ -38,7 +38,11 @@ export class DeactivateAgentUseCase {
 
     await assertKeepsAtLeastOneActiveAdmin(this.deps.agentRepo, agent, { active: false });
 
-    const updated = await this.deps.agentRepo.update(agent.id, { active: false });
+    const updated = await this.deps.agentRepo.update(agent.id, {
+      active: false,
+      autoAssignEnabled: false,
+      availabilityStatus: "offline",
+    });
 
     await this.deps.auditRepo.record({
       action: "AGENT_DEACTIVATED",

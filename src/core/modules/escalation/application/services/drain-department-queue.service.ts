@@ -8,6 +8,10 @@ import type { MessageRepositoryPort } from "../../../conversations/application/p
 import type { AuditRepositoryPort } from "../../../audit/application/ports/audit.repository.port";
 import type { EscalationRepositoryPort } from "../ports/escalation.repository.port";
 import type { RealtimeBroadcaster } from "../../../realtime/application/realtime-broadcaster";
+import {
+  isAgentEligibleForDepartmentQueue,
+  resolveAgentQueueDepartmentIds,
+} from "../../../departments/application/services/agent-department-scope.helper";
 
 export type DrainDepartmentQueueDeps = {
   agentRepo: AgentRepositoryPort;
@@ -85,18 +89,14 @@ export class DrainDepartmentQueueService {
 
     const eligible: Agent[] = [];
     for (const agent of roleEligible) {
-      if (agent.activeDepartmentIds !== undefined) {
-        if (agent.activeDepartmentIds.includes(departmentId)) {
-          eligible.push(agent);
-        }
-        continue;
-      }
-      if (agent.primaryDepartmentId === departmentId) {
+      const isEligible = await isAgentEligibleForDepartmentQueue(
+        agent,
+        departmentId,
+        this.deps.agentRepo,
+      );
+      if (isEligible) {
         eligible.push(agent);
-        continue;
       }
-      const belongs = await this.deps.agentRepo.belongsToDepartment(agent.id, departmentId);
-      if (belongs) eligible.push(agent);
     }
 
     if (eligible.length === 0) {
@@ -282,17 +282,11 @@ export class DrainDepartmentQueueService {
       return 0;
     }
 
-    const deptIds = new Set<string>();
-    if (agent.activeDepartmentIds && agent.activeDepartmentIds.length > 0) {
-      for (const d of agent.activeDepartmentIds) deptIds.add(d);
-    } else {
-      if (agent.primaryDepartmentId) deptIds.add(agent.primaryDepartmentId);
-      const allDepts = await this.deps.departmentRepo.list();
-      for (const dept of allDepts) {
-        const belongs = await this.deps.agentRepo.belongsToDepartment(agent.id, dept.id);
-        if (belongs) deptIds.add(dept.id);
-      }
-    }
+    const deptIds = await resolveAgentQueueDepartmentIds(
+      agent,
+      this.deps.departmentRepo,
+      this.deps.agentRepo,
+    );
 
     let totalDrained = 0;
     for (const deptId of deptIds) {
@@ -318,17 +312,13 @@ export class DrainDepartmentQueueService {
     if (input.agentId) {
       const agent = await this.deps.agentRepo.findById(input.agentId);
       if (agent && agent.active && agent.autoAssignEnabled) {
-        if (agent.activeDepartmentIds && agent.activeDepartmentIds.length > 0) {
-          for (const d of agent.activeDepartmentIds) deptIds.add(d);
-        } else {
-          if (agent.primaryDepartmentId) deptIds.add(agent.primaryDepartmentId);
-          const allDepts = await this.deps.departmentRepo.list();
-          for (const dept of allDepts) {
-            if (dept.active && (await this.deps.agentRepo.belongsToDepartment(agent.id, dept.id))) {
-              deptIds.add(dept.id);
-            }
-          }
-        }
+        const agentDeptIds = await resolveAgentQueueDepartmentIds(
+          agent,
+          this.deps.departmentRepo,
+          this.deps.agentRepo,
+          { onlyActiveDepartments: true },
+        );
+        for (const d of agentDeptIds) deptIds.add(d);
       }
     }
 
