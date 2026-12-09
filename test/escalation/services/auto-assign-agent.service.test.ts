@@ -272,4 +272,23 @@ describe("AutoAssignAgentService (docs/spec/06_BACKEND_GAPS.md §2)", () => {
     const chosen = await service.pickAgentForDepartment("dept-1");
     expect(chosen).toBeNull();
   });
+
+  it("excluye al agente si activeDepartmentIds conserva un departamento revocado al que ya no pertenece", async () => {
+    const { agentRepo, service } = build();
+    const maria = agentRepo.seed({
+      name: "Maria Sanchez",
+      email: "ventas@isp.local",
+      role: "manager",
+      primaryDepartmentId: "dept-sales",
+      departmentIds: ["dept-sales"],
+      activeDepartmentIds: ["dept-sales", "dept-billing"],
+      autoAssignEnabled: true,
+    });
+
+    const pickedBilling = await service.pickAgentForDepartment("dept-billing");
+    expect(pickedBilling).toBeNull();
+
+    const pickedSales = await service.pickAgentForDepartment("dept-sales");
+    expect(pickedSales?.id).toBe(maria.id);
+  });
 });

@@ -4,6 +4,7 @@ import type { AuditRepositoryPort } from "../../../audit/application/ports/audit
 import type { Agent, AgentAvailabilityStatus } from "../../../departments/domain/agent.entity";
 import type { AgentRepositoryPort } from "../../../departments/application/ports/agent.repository.port";
 import type { DrainDepartmentQueueService } from "../../../escalation/application/services/drain-department-queue.service";
+import { pruneActiveDepartmentIds } from "../../../departments/application/services/agent-department-scope.helper";
 
 export type UpdateAgentAvailabilityInput = {
   agentId: string;
@@ -62,11 +63,12 @@ export class UpdateAgentAvailabilityUseCase {
     }
 
     if (input.activeDepartmentIds !== undefined) {
-      const allowed = new Set<string>();
-      if (current.primaryDepartmentId) allowed.add(current.primaryDepartmentId);
-      for (const dId of current.departmentIds ?? []) allowed.add(dId);
-
-      const filtered = input.activeDepartmentIds.filter((dId) => allowed.has(dId));
+      const filtered =
+        pruneActiveDepartmentIds(
+          input.activeDepartmentIds,
+          current.primaryDepartmentId,
+          current.departmentIds,
+        ) ?? [];
       patch.activeDepartmentIds = filtered;
 
       if (
@@ -78,6 +80,19 @@ export class UpdateAgentAvailabilityUseCase {
       ) {
         patch.autoAssignEnabled = true;
         patch.availabilityStatus = "available";
+      }
+    } else if (current.activeDepartmentIds !== undefined) {
+      const sanitized = pruneActiveDepartmentIds(
+        current.activeDepartmentIds,
+        current.primaryDepartmentId,
+        current.departmentIds,
+      );
+      if (
+        sanitized !== undefined &&
+        (sanitized.length !== current.activeDepartmentIds.length ||
+          sanitized.some((id, idx) => id !== current.activeDepartmentIds![idx]))
+      ) {
+        patch.activeDepartmentIds = sanitized;
       }
     }
 

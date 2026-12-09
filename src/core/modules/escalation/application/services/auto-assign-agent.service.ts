@@ -3,6 +3,7 @@ import type { AgentRepositoryPort } from "../../../departments/application/ports
 import type { DepartmentRepositoryPort } from "../../../departments/application/ports/department.repository.port";
 import type { CaseRepositoryPort } from "../../../cases/application/ports/case.repository.port";
 import type { RealtimeBroadcaster } from "../../../realtime/application/realtime-broadcaster";
+import { isAgentEligibleForDepartmentQueue } from "../../../departments/application/services/agent-department-scope.helper";
 
 export type AutoAssignAgentDeps = {
   agentRepo: AgentRepositoryPort;
@@ -61,21 +62,14 @@ export class AutoAssignAgentService {
 
     const eligible: Agent[] = [];
     for (const agent of roleEligible) {
-      // Si el agente tiene definidas sus colas activas para su turno, solo es elegible
-      // si este departamento esta en su lista activa.
-      if (agent.activeDepartmentIds !== undefined) {
-        if (agent.activeDepartmentIds.includes(departmentId)) {
-          eligible.push(agent);
-        }
-        continue;
-      }
-
-      if (agent.primaryDepartmentId === departmentId) {
+      const isEligible = await isAgentEligibleForDepartmentQueue(
+        agent,
+        departmentId,
+        this.deps.agentRepo,
+      );
+      if (isEligible) {
         eligible.push(agent);
-        continue;
       }
-      const belongs = await this.deps.agentRepo.belongsToDepartment(agent.id, departmentId);
-      if (belongs) eligible.push(agent);
     }
 
     if (eligible.length === 0) return null;

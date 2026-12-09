@@ -30,7 +30,6 @@ export function createRealtimeRouter(deps: RealtimeRouterDeps): Router {
       const departmentIds = new Set<string>();
       if (agent.primaryDepartmentId) departmentIds.add(agent.primaryDepartmentId);
       for (const id of agent.departmentIds ?? []) departmentIds.add(id);
-      for (const id of agent.activeDepartmentIds ?? []) departmentIds.add(id);
       if (deps.agentRepo) {
         const memberships = await deps.agentRepo.listMembershipDepartmentIds(agent.id).catch(() => []);
         for (const id of memberships) departmentIds.add(id);
