@@ -4,10 +4,13 @@ import type { CaseRepositoryPort } from "../../../cases/application/ports/case.r
 import type { CaseStatus } from "../../../cases/domain/case.entity";
 import type { AgentRepositoryPort } from "../../../departments/application/ports/agent.repository.port";
 import type { DepartmentRepositoryPort } from "../../../departments/application/ports/department.repository.port";
+import type { EscalationRepositoryPort } from "../../../escalation/application/ports/escalation.repository.port";
 import type { EscalationService } from "../../../escalation/application/services/escalation.service";
+import { cancelSiblingNonTerminalCases } from "../../../escalation/application/services/case-handoff.helper";
 import type { RealtimeBroadcaster } from "../../../realtime/application/realtime-broadcaster";
 import type { ConversationRepositoryPort } from "../ports/conversation.repository.port";
 import type { MessageRepositoryPort } from "../ports/message.repository.port";
+import { resolveConversationCases } from "../services/resolve-conversation-cases";
 
 const OPEN_CASE_STATUSES = new Set<CaseStatus>([
   "NEW",
@@ -29,6 +32,7 @@ export class DeriveConversationUseCase {
       conversationRepo: ConversationRepositoryPort;
       caseRepo: CaseRepositoryPort;
       escalationService: EscalationService;
+      escalationRepo?: EscalationRepositoryPort;
       departmentRepo: DepartmentRepositoryPort;
       agentRepo?: AgentRepositoryPort;
       messageRepo?: MessageRepositoryPort;
@@ -50,9 +54,40 @@ export class DeriveConversationUseCase {
       conversation.status === "resolved" || conversation.status === "closed";
 
     const cases = await this.deps.caseRepo.listByConversation(conversation.id);
-    const openCase = cases.find((item) => OPEN_CASE_STATUSES.has(item.status));
-    if (openCase) {
-      throw businessError("Esta conversación ya tiene un caso. Transfiérelo desde el caso.");
+    if (wasClosedOrResolved) {
+      // En conversaciones resueltas/cerradas, la UI solo considera activo un caso
+      // referenciado explícitamente por activeCaseId. Cualquier otro caso no terminal
+      // previo es un huérfano histórico y debe cancelarse antes de reabrir y derivar
+      // (evitando bloquear al asesor con "ya tiene un caso" o que sendToTriage lo reutilice).
+      const { activeCase } = resolveConversationCases(conversation, cases);
+      if (activeCase) {
+        throw businessError("Esta conversación ya tiene un caso. Transfiérelo desde el caso.");
+      }
+      const hasStaleOrphans = cases.some((item) => OPEN_CASE_STATUSES.has(item.status));
+      if (hasStaleOrphans) {
+        await cancelSiblingNonTerminalCases({
+          caseRepo: this.deps.caseRepo,
+          escalationRepo: this.deps.escalationRepo,
+          conversationId: conversation.id,
+          keepCaseId: "",
+          actorAgentId: input.agentUserId,
+          reason: "SUPERSEDED_BY_MANUAL_REOPEN",
+          logger: this.deps.logger ?? {
+            info: () => {},
+            warn: () => {},
+            error: () => {},
+            debug: () => {},
+            child: function () {
+              return this;
+            },
+          },
+        });
+      }
+    } else {
+      const openCase = cases.find((item) => OPEN_CASE_STATUSES.has(item.status));
+      if (openCase) {
+        throw businessError("Esta conversación ya tiene un caso. Transfiérelo desde el caso.");
+      }
     }
 
     const department = await this.deps.departmentRepo.findById(input.toDepartmentId);
@@ -78,6 +113,7 @@ export class DeriveConversationUseCase {
     });
 
     await this.deps.conversationRepo.setActiveCaseId(conversation.id, created.case.id);
+    await this.deps.conversationRepo.touchLastActivity(conversation.id);
 
     let actorName = "Agente";
     if (this.deps.agentRepo) {

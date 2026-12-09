@@ -148,4 +148,129 @@ describe("DeriveConversationUseCase", () => {
       }),
     ).rejects.toThrow("ya tiene un caso");
   });
+
+  it("reabre y deriva una conversación resuelta aunque exista un caso huérfano previo no terminal sin activeCaseId", async () => {
+    const conversationRepo = new ConversationRepositoryFake();
+    const caseRepo = new CaseRepositoryFake();
+    const escalationRepo = new EscalationRepositoryFake();
+    const executionRepo = new WorkflowExecutionRepositoryFake();
+    const departmentRepo = new DepartmentRepositoryFake();
+    const agentRepo = new AgentRepositoryFake();
+    const messageRepo = new MessageRepositoryFake();
+
+    const supportDept = departmentRepo.seed({ slug: "soporte", name: "Soporte" });
+    const trasladosDept = departmentRepo.seed({ slug: "traslados", name: "Traslados" });
+    const admin = agentRepo.seed({
+      name: "Admin Global",
+      email: "admin@isp.local",
+      role: "admin",
+      primaryDepartmentId: supportDept.id,
+      autoAssignEnabled: false,
+    });
+
+    const conv = conversationRepo.createOpen({
+      status: "resolved",
+      activeCaseId: null,
+      lastActivityAt: new Date(Date.now() - 48 * 60 * 60 * 1000),
+    });
+
+    // Caso huérfano antiguo que quedó PAUSED / WAITING_USER sin cerrarse
+    const { case: orphanCase, workflowInstance: orphanWf } = await caseRepo.create({
+      conversationId: conv.id,
+      workflowType: "SUPPORT_INTERNET",
+      departmentId: supportDept.id,
+      context: { workflowType: "SUPPORT_INTERNET", data: {} },
+      initialState: "WAITING_USER_CLIENT",
+      expiresAt: null,
+    });
+    await caseRepo.applyTransition({
+      caseId: orphanCase.id,
+      expectedCaseVersion: orphanCase.version,
+      expectedWorkflowVersion: orphanWf.version,
+      status: "PAUSED",
+      context: orphanCase.context,
+      currentState: "WAITING_USER_CLIENT",
+      expiresAt: null,
+    });
+    const staleEsc = await escalationRepo.create({
+      caseId: orphanCase.id,
+      departmentId: supportDept.id,
+      assignedAgentId: null,
+      priority: "normal",
+      reason: "Pendiente viejo",
+      summary: {
+        problem: "Soporte",
+        workflow: "SUPPORT_INTERNET",
+        department: "Soporte",
+        status: "ESCALATED",
+        reason: "Pendiente viejo",
+        completedSteps: [],
+        results: {},
+        pendingAction: "Revisar",
+        timeline: [],
+      },
+    });
+
+    // Caso más reciente completado por agente (por el cual la conversación quedó en Resueltas)
+    const { case: completedCase, workflowInstance: completedWf } = await caseRepo.create({
+      conversationId: conv.id,
+      workflowType: "SUPPORT_INTERNET",
+      departmentId: supportDept.id,
+      context: { workflowType: "SUPPORT_INTERNET", data: {} },
+      initialState: "VALIDATE_CLIENT",
+      expiresAt: null,
+    });
+    await caseRepo.applyTransition({
+      caseId: completedCase.id,
+      expectedCaseVersion: completedCase.version,
+      expectedWorkflowVersion: completedWf.version,
+      status: "COMPLETED",
+      context: completedCase.context,
+      currentState: "VALIDATE_CLIENT",
+      expiresAt: null,
+    });
+
+    const escalationService = new EscalationService({
+      caseRepo,
+      escalationRepo,
+      workflowExecutionRepo: executionRepo,
+      conversationRepo,
+      departmentRepo,
+      summaryBuilder: new CaseSummaryBuilderService(),
+      logger: silentLogger,
+    });
+
+    const useCase = new DeriveConversationUseCase({
+      conversationRepo,
+      caseRepo,
+      escalationService,
+      escalationRepo,
+      departmentRepo,
+      agentRepo,
+      messageRepo,
+      logger: silentLogger,
+    });
+
+    const result = await useCase.execute({
+      conversationId: conv.id,
+      agentUserId: admin.id,
+      toDepartmentId: trasladosDept.id,
+      reason: "Cliente envió contrato PDF de traslado",
+    });
+
+    expect(result.reopened).toBe(true);
+    expect(result.departmentId).toBe(trasladosDept.id);
+    expect(result.caseId).not.toBe(orphanCase.id);
+
+    const orphanAfter = await caseRepo.findById(orphanCase.id);
+    expect(orphanAfter?.case.status).toBe("CANCELLED");
+
+    const staleEscAfter = await escalationRepo.findByCaseId(orphanCase.id);
+    expect(staleEscAfter?.id).toBe(staleEsc.id);
+    expect(staleEscAfter?.status).toBe("RESOLVED");
+
+    const convAfter = await conversationRepo.findById(conv.id);
+    expect(convAfter?.status).toBe("open");
+    expect(convAfter?.activeCaseId).toBe(result.caseId);
+  });
 });

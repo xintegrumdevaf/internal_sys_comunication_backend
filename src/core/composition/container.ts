@@ -985,6 +985,7 @@ export function createContainer(): Container {
     conversationRepo,
     caseRepo,
     escalationService,
+    escalationRepo,
     departmentRepo,
     agentRepo,
     messageRepo,
