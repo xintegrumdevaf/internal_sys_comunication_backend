@@ -110,6 +110,7 @@ export class DeriveConversationUseCase {
       correlationId: `manual-derive-${conversation.id}-${Date.now()}`,
       departmentId: department.id,
       workflowType,
+      suppressQueueSystemMessage: true,
     });
 
     await this.deps.conversationRepo.setActiveCaseId(conversation.id, created.case.id);

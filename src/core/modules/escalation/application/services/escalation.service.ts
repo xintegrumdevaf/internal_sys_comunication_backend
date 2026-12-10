@@ -195,6 +195,11 @@ export class EscalationService {
         { escalationId: reopened.id, reason: input.reason },
         "caso reactivado vuelto a escalar en cola pendiente",
       );
+      await this.recordQueueSystemMessage(
+        caseEntity,
+        effectiveDepartment?.name ?? null,
+        input.reason,
+      );
       return { case: caseEntity, escalation: reopened, customerMessage };
     }
 
@@ -218,6 +223,7 @@ export class EscalationService {
     departmentId?: string | null;
     workflowType?: string;
     priority?: "low" | "normal" | "high" | "urgent";
+    suppressQueueSystemMessage?: boolean;
   }): Promise<{ case: Case; escalation: Escalation; customerMessage: string }> {
     const { caseRepo, conversationRepo, departmentRepo } = this.deps;
     const log = this.deps.logger.child({
@@ -327,6 +333,7 @@ export class EscalationService {
       transitioned.case,
       input.reason,
       input.priority ?? "normal",
+      { suppressQueueSystemMessage: input.suppressQueueSystemMessage },
     );
     const customerMessage = routedToGeneralFallback
       ? businessReplyForReason(input.reason, resolvedGeneral?.slug ?? null)
@@ -368,6 +375,7 @@ export class EscalationService {
     caseEntity: Case,
     reason: string,
     priority: "low" | "normal" | "high" | "urgent",
+    options?: { suppressQueueSystemMessage?: boolean },
   ): Promise<{ escalation: Escalation; caseEntity: Case }> {
     const executions = await this.deps.workflowExecutionRepo.listByCase(caseEntity.id);
     const events = await this.deps.caseRepo.listEvents(caseEntity.id);
@@ -407,7 +415,36 @@ export class EscalationService {
       if (autoAssigned) return autoAssigned;
     }
 
+    if (!options?.suppressQueueSystemMessage) {
+      await this.recordQueueSystemMessage(caseEntity, department?.name ?? null, reason);
+    }
+
     return { escalation, caseEntity };
+  }
+
+  private async recordQueueSystemMessage(
+    caseEntity: Case,
+    departmentName: string | null,
+    reason: string,
+  ): Promise<void> {
+    if (!this.deps.messageRepo) return;
+    const cleanReason = reason.trim() || "Escalación automática";
+    const body = departmentName
+      ? `📥 Caso derivado a la cola del área ${departmentName} (pendiente de asignación). Motivo: ${cleanReason}`
+      : `📥 Caso enviado al pool de triage (pendiente de clasificación). Motivo: ${cleanReason}`;
+    const sysMsg = await this.deps.messageRepo.insertOutbound({
+      conversationId: caseEntity.conversationId,
+      author: "system",
+      body,
+      caseId: caseEntity.id,
+      status: "sent",
+    });
+    this.deps.broadcaster?.publish({
+      type: "MESSAGE_SENT",
+      conversationId: caseEntity.conversationId,
+      messageId: sysMsg.id,
+      author: "system",
+    });
   }
 
   private async reopenPendingEscalationIfNeeded(
@@ -434,6 +471,7 @@ export class EscalationService {
       const autoAssigned = await this.tryAutoAssign(caseEntity, reopened, department.id);
       if (autoAssigned) return autoAssigned;
     }
+    await this.recordQueueSystemMessage(caseEntity, department?.name ?? null, existing.reason);
     return { escalation: reopened, caseEntity };
   }
 
@@ -452,7 +490,43 @@ export class EscalationService {
 
     const agent = await this.deps.autoAssign.pickAgentForDepartment(departmentId);
     if (!agent) {
-      log.info("sin agentes disponibles para auto-asignacion; queda pendiente en el pool");
+      const diagnostic =
+        typeof this.deps.autoAssign.diagnoseDepartmentAvailability === "function"
+          ? await this.deps.autoAssign.diagnoseDepartmentAvailability(departmentId)
+          : null;
+      log.info(
+        { evaluatedAgents: diagnostic?.evaluatedAgents ?? [] },
+        "sin agentes disponibles para auto-asignacion; queda pendiente en el pool",
+      );
+      if (this.deps.auditRepo) {
+        const dept = await this.deps.departmentRepo.findById(departmentId);
+        await this.deps.auditRepo.record({
+          action: "CASE_AUTO_ASSIGN_SKIPPED",
+          category: "operational",
+          resourceType: "case",
+          resourceId: caseEntity.id,
+          actorType: "system",
+          actorId: null,
+          departmentId,
+          metadata: {
+            departmentId,
+            departmentName: dept?.name ?? null,
+            maxConcurrency: diagnostic?.maxConcurrency ?? null,
+            evaluatedCount: diagnostic?.evaluatedAgents.length ?? 0,
+            summaryText:
+              diagnostic?.summaryText ?? "Sin asesores disponibles en el departamento",
+            evaluatedAgents:
+              diagnostic?.evaluatedAgents.map((item) => ({
+                agentId: item.agentId,
+                agentName: item.agentName,
+                reasonCode: item.reasonCode,
+                reasonLabel: item.reasonLabel,
+                activeCases: item.activeCases,
+                maxConcurrency: item.maxConcurrency,
+              })) ?? [],
+          },
+        });
+      }
       return null;
     }
 

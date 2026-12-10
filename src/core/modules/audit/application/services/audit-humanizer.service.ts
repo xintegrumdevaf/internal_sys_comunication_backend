@@ -381,6 +381,22 @@ export function humanizeAuditEvent(
         summary = `El sistema asignó automáticamente ${caseSubject} a ${target}${areaSuffix}${viaQueue}${why}.`;
         break;
       }
+      case "CASE_AUTO_ASSIGN_SKIPPED": {
+        const diagSummary = asNonEmptyString(meta.summaryText) ?? "sin asesores disponibles";
+        summary = `El sistema dejó ${caseSubject} en cola${areaSuffix} sin auto-asignar: ${diagSummary}.`;
+        const evaluated = Array.isArray(meta.evaluatedAgents) ? meta.evaluatedAgents : [];
+        for (const rawItem of evaluated) {
+          if (rawItem && typeof rawItem === "object") {
+            const item = rawItem as Record<string, unknown>;
+            const name = asNonEmptyString(item.agentName);
+            const reasonLabelItem = asNonEmptyString(item.reasonLabel);
+            if (name && reasonLabelItem) {
+              details.push({ label: name, value: reasonLabelItem });
+            }
+          }
+        }
+        break;
+      }
       case "CASE_QUEUE_OVERFLOW": {
         const fromPart = prevDeptName ? ` desde ${prevDeptName}` : "";
         const toPart = targetDeptName ? ` hacia ${targetDeptName}` : "";

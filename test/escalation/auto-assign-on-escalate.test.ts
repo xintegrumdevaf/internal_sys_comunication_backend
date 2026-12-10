@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { EscalationService } from "../../src/core/modules/escalation/application/services/escalation.service";
+import { humanizeAuditEvent } from "../../src/core/modules/audit/application/services/audit-humanizer.service";
 import { AutoAssignAgentService } from "../../src/core/modules/escalation/application/services/auto-assign-agent.service";
 import { CaseSummaryBuilderService } from "../../src/core/modules/escalation/application/services/case-summary-builder.service";
 import { RealtimeBroadcaster } from "../../src/core/modules/realtime/application/realtime-broadcaster";
 import { CaseRepositoryFake, WorkflowExecutionRepositoryFake } from "../cases/fakes";
 import { AgentRepositoryFake, AuditRepositoryFake } from "../support/agent-audit.fakes";
-import { ConversationRepositoryFake, DepartmentRepositoryFake } from "../support/fakes";
+import { ConversationRepositoryFake, DepartmentRepositoryFake, MessageRepositoryFake } from "../support/fakes";
 import { EscalationRepositoryFake } from "../../src/core/modules/escalation/infrastructure/postgres/escalation.repository.pg";
 import { silentLogger } from "../support/silent-logger";
 
@@ -15,6 +16,7 @@ function buildStack(maxActiveCasesPerAgent = 6) {
   const workflowExecutionRepo = new WorkflowExecutionRepositoryFake();
   const conversationRepo = new ConversationRepositoryFake();
   const departmentRepo = new DepartmentRepositoryFake();
+  const messageRepo = new MessageRepositoryFake();
   const agentRepo = new AgentRepositoryFake();
   const auditRepo = new AuditRepositoryFake();
   const broadcaster = new RealtimeBroadcaster();
@@ -31,6 +33,7 @@ function buildStack(maxActiveCasesPerAgent = 6) {
     broadcaster,
     autoAssign,
     auditRepo,
+    messageRepo,
   });
 
   return {
@@ -38,6 +41,7 @@ function buildStack(maxActiveCasesPerAgent = 6) {
     escalationRepo,
     conversationRepo,
     departmentRepo,
+    messageRepo,
     agentRepo,
     auditRepo,
     broadcaster,
@@ -47,7 +51,7 @@ function buildStack(maxActiveCasesPerAgent = 6) {
 
 describe("Auto-asignacion al escalar (docs/spec/06_BACKEND_GAPS.md §2)", () => {
   it("asigna automaticamente el caso al agente disponible del departamento y pasa a HUMAN_ACTIVE", async () => {
-    const { caseRepo, conversationRepo, departmentRepo, agentRepo, auditRepo, broadcaster, escalationService } = buildStack();
+    const { caseRepo, conversationRepo, departmentRepo, messageRepo, agentRepo, auditRepo, broadcaster, escalationService } = buildStack();
     const support = departmentRepo.seed({ slug: "support", name: "Soporte" });
     const agent = agentRepo.seed({
       name: "Ana",
@@ -96,11 +100,22 @@ describe("Auto-asignacion al escalar (docs/spec/06_BACKEND_GAPS.md §2)", () => 
         customerPhone: "593991112233",
       }),
     );
+
+    const sysMessages = messageRepo.messages.filter((m) => m.conversationId === conversation.id && m.author === "system");
+    expect(sysMessages).toHaveLength(1);
+    expect(sysMessages[0]?.body).toContain("Caso asignado automáticamente a Ana");
   });
 
   it("deja el caso ESCALATED y sin asignar si no hay agentes disponibles en el departamento", async () => {
-    const { departmentRepo, caseRepo, escalationService } = buildStack();
+    const { departmentRepo, caseRepo, messageRepo, agentRepo, auditRepo, escalationService } = buildStack();
     const billing = departmentRepo.seed({ slug: "billing", name: "Facturacion" });
+    agentRepo.seed({
+      name: "Luis",
+      email: "luis@isp.local",
+      role: "agent",
+      primaryDepartmentId: billing.id,
+      autoAssignEnabled: false,
+    });
     const { case: created } = await caseRepo.create({
       conversationId: "conv-2",
       workflowType: "BILLING_BALANCE",
@@ -119,10 +134,46 @@ describe("Auto-asignacion al escalar (docs/spec/06_BACKEND_GAPS.md §2)", () => 
     expect(escalated.status).toBe("ESCALATED");
     expect(escalated.assignedAgentId).toBeNull();
     expect(escalation.status).toBe("PENDING");
+
+    const sysMessages = messageRepo.messages.filter((m) => m.conversationId === "conv-2" && m.author === "system");
+    expect(sysMessages).toHaveLength(1);
+    expect(sysMessages[0]?.body).toContain("Caso derivado a la cola del área Facturacion (pendiente de asignación)");
+    expect(sysMessages[0]?.body).toContain("Motivo: REQUEST_HUMAN");
+
+    const skippedAudit = auditRepo.events.find((e) => e.action === "CASE_AUTO_ASSIGN_SKIPPED");
+    expect(skippedAudit).toBeDefined();
+    expect(skippedAudit?.metadata).toMatchObject({
+      departmentId: billing.id,
+      summaryText: "Luis: turno/auto-asignación apagada",
+    });
+
+    const humanized = humanizeAuditEvent(
+      {
+        id: "audit-1",
+        action: "CASE_AUTO_ASSIGN_SKIPPED",
+        category: "operational",
+        resourceType: "case",
+        resourceId: created.id,
+        actorType: "system",
+        actorId: null,
+        actorName: null,
+        departmentId: billing.id,
+        metadata: (skippedAudit?.metadata ?? {}) as Record<string, unknown>,
+        beforeState: null,
+        afterState: null,
+        ipAddress: null,
+        userAgent: null,
+        correlationId: null,
+        occurredAt: new Date(),
+      },
+      { agents: {}, departments: { [billing.id]: { name: "Facturacion" } }, cases: {}, conversations: {} },
+    );
+    expect(humanized.summary).toContain("Luis: turno/auto-asignación apagada");
+    expect(humanized.details).toContainEqual({ label: "Luis", value: "turno/auto-asignación apagada" });
   });
 
   it("nunca auto-asigna el pool de triage (departmentId null)", async () => {
-    const { escalationService, agentRepo, departmentRepo } = buildStack();
+    const { escalationService, agentRepo, departmentRepo, messageRepo } = buildStack();
     const support = departmentRepo.seed({ slug: "support", name: "Soporte" });
     agentRepo.seed({ name: "Ana", email: "ana@isp.local", role: "agent", primaryDepartmentId: support.id });
 
@@ -135,6 +186,10 @@ describe("Auto-asignacion al escalar (docs/spec/06_BACKEND_GAPS.md §2)", () => 
     expect(triaged.departmentId).toBeNull();
     expect(triaged.assignedAgentId).toBeNull();
     expect(escalation.status).toBe("PENDING");
+
+    const sysMessages = messageRepo.messages.filter((m) => m.conversationId === "conv-3" && m.author === "system");
+    expect(sysMessages).toHaveLength(1);
+    expect(sysMessages[0]?.body).toContain("Caso enviado al pool de triage (pendiente de clasificación)");
   });
 
   it("balancea equitativamente al agente con menor carga activa (least-connections)", async () => {

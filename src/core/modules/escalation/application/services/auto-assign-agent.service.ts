@@ -23,6 +23,34 @@ export type AutoAssignOptions = {
   ignoreCapacityLimit?: boolean;
 };
 
+export type AutoAssignExclusionReason =
+  | "eligible"
+  | "inactive"
+  | "role_excluded"
+  | "shift_off"
+  | "status_paused"
+  | "status_offline"
+  | "sse_disconnected"
+  | "capacity_full";
+
+export type AutoAssignAgentEvaluation = {
+  agentId: string;
+  agentName: string;
+  email: string;
+  eligible: boolean;
+  reasonCode: AutoAssignExclusionReason;
+  reasonLabel: string;
+  activeCases?: number;
+  maxConcurrency?: number;
+};
+
+export type AutoAssignAvailabilityDiagnostic = {
+  departmentId: string;
+  maxConcurrency: number;
+  evaluatedAgents: AutoAssignAgentEvaluation[];
+  summaryText: string;
+};
+
 /**
  * Elige el agente humano que debe recibir un caso recién escalado dentro de
  * un departamento. Reglas:
@@ -49,43 +77,93 @@ export class AutoAssignAgentService {
     departmentId: string,
     options?: AutoAssignOptions,
   ): Promise<Agent | null> {
-    const allAgents = await this.deps.agentRepo.list();
-    const roleEligible = allAgents.filter((a) => {
-      if (!a.active || !a.autoAssignEnabled) return false;
-      if (a.availabilityStatus === "paused" || a.availabilityStatus === "offline") return false;
-      if (a.role !== "agent" && a.role !== "manager") return false;
-      if (this.deps.broadcaster && !this.deps.broadcaster.isUserConnected(a.id)) {
-        return false;
-      }
-      return true;
-    });
+    const { candidates } = await this.evaluateDepartment(departmentId, options);
+    return candidates[0] ?? null;
+  }
 
-    const eligible: Agent[] = [];
-    for (const agent of roleEligible) {
-      const isEligible = await isAgentEligibleForDepartmentQueue(
+  async diagnoseDepartmentAvailability(
+    departmentId: string,
+    options?: AutoAssignOptions,
+  ): Promise<AutoAssignAvailabilityDiagnostic> {
+    const { maxConcurrency, evaluatedAgents } = await this.evaluateDepartment(departmentId, options);
+    const summaryText =
+      evaluatedAgents.length === 0
+        ? "No hay asesores asignados al departamento"
+        : evaluatedAgents
+            .filter((item) => !item.eligible)
+            .map((item) => `${item.agentName}: ${item.reasonLabel}`)
+            .join(" | ") || "Todos los asesores evaluados resultaron elegibles";
+
+    return {
+      departmentId,
+      maxConcurrency,
+      evaluatedAgents,
+      summaryText,
+    };
+  }
+
+  private async evaluateDepartment(
+    departmentId: string,
+    options?: AutoAssignOptions,
+  ): Promise<{
+    candidates: Agent[];
+    maxConcurrency: number;
+    evaluatedAgents: AutoAssignAgentEvaluation[];
+  }> {
+    const allAgents = await this.deps.agentRepo.list();
+    const departmentAgents: Agent[] = [];
+    for (const agent of allAgents) {
+      const inDept = await isAgentEligibleForDepartmentQueue(
         agent,
         departmentId,
         this.deps.agentRepo,
       );
-      if (isEligible) {
-        eligible.push(agent);
+      if (inDept) {
+        departmentAgents.push(agent);
       }
     }
 
-    if (eligible.length === 0) return null;
+    const dept = await this.deps.departmentRepo?.findById(departmentId);
+    const maxConcurrency = dept?.maxConcurrentCases ?? this.deps.maxActiveCasesPerAgent ?? 6;
 
-    const loads = await this.deps.caseRepo.countActiveCasesByAgent(eligible.map((a) => a.id));
+    if (departmentAgents.length === 0) {
+      return { candidates: [], maxConcurrency, evaluatedAgents: [] };
+    }
 
-    // Despacho por capacidad concurrente (Concurrency Cap):
-    // Si no se indica ignoreCapacityLimit, filtramos asesores que ya alcanzaron su cupo máximo.
-    let candidates = eligible;
-    if (!options?.ignoreCapacityLimit) {
-      const dept = await this.deps.departmentRepo?.findById(departmentId);
-      const maxConcurrency = dept?.maxConcurrentCases ?? this.deps.maxActiveCasesPerAgent ?? 6;
-      candidates = eligible.filter((a) => (loads[a.id] ?? 0) < maxConcurrency);
-      if (candidates.length === 0) {
-        return null; // Todos los asesores en turno están copados a su capacidad máxima
+    const loads = await this.deps.caseRepo.countActiveCasesByAgent(
+      departmentAgents.map((a) => a.id),
+    );
+    const evaluatedAgents: AutoAssignAgentEvaluation[] = [];
+    const candidates: Agent[] = [];
+
+    for (const agent of departmentAgents) {
+      const activeCases = loads[agent.id] ?? 0;
+      const exclusion = this.classifyExclusion(agent, activeCases, maxConcurrency, options);
+      if (exclusion) {
+        evaluatedAgents.push({
+          agentId: agent.id,
+          agentName: agent.name,
+          email: agent.email,
+          eligible: false,
+          reasonCode: exclusion.code,
+          reasonLabel: exclusion.label,
+          activeCases,
+          maxConcurrency,
+        });
+        continue;
       }
+
+      evaluatedAgents.push({
+        agentId: agent.id,
+        agentName: agent.name,
+        email: agent.email,
+        eligible: true,
+        reasonCode: "eligible",
+        reasonLabel: `disponible (${activeCases}/${maxConcurrency})`,
+        activeCases,
+        maxConcurrency,
+      });
+      candidates.push(agent);
     }
 
     // Balanceo Equitativo Garantizado (Least-Connections):
@@ -96,6 +174,34 @@ export class AutoAssignAgentService {
       return a.name.localeCompare(b.name, "es");
     });
 
-    return candidates[0]!;
+    return { candidates, maxConcurrency, evaluatedAgents };
+  }
+
+  private classifyExclusion(
+    agent: Agent,
+    activeCases: number,
+    maxConcurrency: number,
+    options?: AutoAssignOptions,
+  ): { code: AutoAssignExclusionReason; label: string } | null {
+    if (!agent.active) return { code: "inactive", label: "usuario inactivo" };
+    if (agent.role !== "agent" && agent.role !== "manager") {
+      return { code: "role_excluded", label: `rol ${agent.role} excluido` };
+    }
+    if (!agent.autoAssignEnabled) {
+      return { code: "shift_off", label: "turno/auto-asignación apagada" };
+    }
+    if (agent.availabilityStatus === "paused") {
+      return { code: "status_paused", label: "estado en pausa" };
+    }
+    if (agent.availabilityStatus === "offline") {
+      return { code: "status_offline", label: "estado desconectado (offline)" };
+    }
+    if (this.deps.broadcaster && !this.deps.broadcaster.isUserConnected(agent.id)) {
+      return { code: "sse_disconnected", label: "sin conexión en tiempo real (SSE)" };
+    }
+    if (!options?.ignoreCapacityLimit && activeCases >= maxConcurrency) {
+      return { code: "capacity_full", label: `cupo lleno (${activeCases}/${maxConcurrency})` };
+    }
+    return null;
   }
 }
