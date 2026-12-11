@@ -1776,17 +1776,34 @@ export class ProcessBufferedMessagesUseCase {
       isConvClosedOrResolved,
       log,
     } = input;
-    await this.reopenIfClosed(conversationId, isConvClosedOrResolved, log);
-
-    const escalationReason =
-      "MEDIA_UNAVAILABLE:Cliente envió imagen o archivo en WhatsApp no visible en bandeja (revisar en WhatsApp Web o teléfono)";
-
     const normalizedIntent = (interpretation.intent ?? "").trim().toLowerCase();
     const isSpecificIntent =
       interpretation.type !== "UNCLEAR" &&
       Boolean(normalizedIntent) &&
       normalizedIntent !== "unknown" &&
       normalizedIntent !== "general.inquiry";
+
+    if (isConvClosedOrResolved && !activeAggregate && !isSpecificIntent) {
+      log.info(
+        {
+          conversationId,
+          inferredIntent: interpretation.intent,
+        },
+        "Mensaje unsupported sin texto útil en conversación resuelta/cerrada: se solicita contexto sin heredar área de casos cerrados",
+      );
+      await this.deliverFixedReply({
+        conversationId,
+        correlationId,
+        body: "¡Hola! Recibimos un mensaje que no pudimos visualizar correctamente. ¿Nos ayudas escribiéndonos brevemente en qué te podemos ayudar?",
+        log,
+      });
+      return;
+    }
+
+    await this.reopenIfClosed(conversationId, isConvClosedOrResolved, log);
+
+    const escalationReason =
+      "MEDIA_UNAVAILABLE:Cliente envió imagen o archivo en WhatsApp no visible en bandeja (revisar en WhatsApp Web o teléfono)";
 
     let targetDepartmentId: string | null = null;
     let resolvedWorkflow: string | undefined;

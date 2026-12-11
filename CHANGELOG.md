@@ -5,6 +5,9 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Added & Changed
+- **Evitar herencia de departamento por `[unsupported]` suelto en conversaciones cerradas (`process-buffered-messages.use-case.ts`, `process-buffered-messages.use-case.test.ts`)**:
+  - *Problema*: Cuando una conversación ya `resolved`/`closed` recibía un mensaje `type: "unsupported"` sin texto útil antes del mensaje real del cliente, `handleUnsupportedMediaEscalation` consultaba `resolveBestRoutingForContext` sobre los mensajes históricos del caso cerrado anterior, creando un nuevo caso `ESCALATED` en el área equivocada y silenciando el bot antes de procesar la nueva consulta.
+  - *Cambio*: Si `isConvClosedOrResolved && !activeAggregate && !isSpecificIntent`, no se hereda el área de mensajes cerrados ni se escala; se solicita contexto brevemente al cliente manteniendo la automatización activa para el mensaje siguiente.
 - **Trazabilidad en chat y auditoría cuando un caso queda en cola pendiente sin auto-asignación (`escalation.service.ts`, `auto-assign-agent.service.ts`, `audit-humanizer.service.ts`, `derive-conversation.use-case.ts`, `auto-assign-on-escalate.test.ts`, `docs/spec/03_API_CONTRACT.md`)**:
   - *Problema*: Cuando un caso escalaba a un departamento sin asesores elegibles para auto-asignación, no se insertaba ningún mensaje `system` en la conversación (dejando un salto visual entre la respuesta de IA y el posterior reclamo manual) ni se guardaba en `audit_event` qué asesores fueron evaluados ni por qué fueron descartados.
   - *Cambio*:

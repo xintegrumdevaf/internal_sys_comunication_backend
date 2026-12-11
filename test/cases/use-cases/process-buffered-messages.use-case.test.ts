@@ -2436,6 +2436,85 @@ describe("ProcessBufferedMessagesUseCase (docs/spec/05_BUILD_PLAN.md Etapa 2+5)"
     expect(whatsappSender.sent[0]!.body).not.toMatch(/reenví|no entend/i);
   });
 
+  it("si llega un [unsupported] suelto en conversación resuelta con historial viejo de Facturación, pide contexto sin derivar y permite procesar el siguiente mensaje de Soporte", async () => {
+    const scenario = buildScenario();
+    const {
+      caseRepo,
+      conversationRepo,
+      messageRepo,
+      whatsappSender,
+      departmentResolver,
+      arbitrationService,
+      engine,
+      advanceCase,
+      composeReply,
+      transcribeAudio,
+      extractReceiptData,
+    } = scenario;
+
+    const conversation = conversationRepo.createOpen();
+    await conversationRepo.setStatus(conversation.id, "resolved");
+    messageRepo.seedText(conversation.id, "Adjunto el comprobante de pago de mi factura");
+
+    let triageCalled = false;
+    const escalationService = {
+      sendToTriage: async () => {
+        triageCalled = true;
+        return { case: {} as never, escalation: {} as never, customerMessage: "" };
+      },
+      escalateExistingCase: async () => ({ customerMessage: "" }),
+    } as unknown as EscalationService;
+
+    const interpretationProvider = new QueuedInterpretationProvider([
+      { type: "CANCEL", intent: "general.inquiry", entities: {}, confidence: 0.95 },
+      { type: "NEW_INTENT", intent: "support.internet", entities: { issue: "sin internet" }, confidence: 0.98 },
+    ]);
+
+    const useCase = new ProcessBufferedMessagesUseCase({
+      caseRepo,
+      conversationRepo,
+      messageRepo,
+      whatsappSender,
+      departmentResolver,
+      arbitrationService,
+      interpretationProvider,
+      engine,
+      advanceCase,
+      composeReply,
+      transcribeAudio,
+      extractReceiptData,
+      escalationService,
+      logger: silentLogger,
+    });
+
+    const msgUnsupported = messageRepo.seedText(conversation.id, "[unsupported]", {
+      type: "unsupported",
+    });
+
+    await useCase.execute({
+      conversationId: conversation.id,
+      correlationId: "corr-unsupp-closed-1",
+      messages: [msgUnsupported],
+    });
+
+    expect(triageCalled).toBe(false);
+    expect(whatsappSender.sent).toHaveLength(1);
+    expect(whatsappSender.sent[0]!.body).toContain("¿Nos ayudas escribiéndonos brevemente en qué te podemos ayudar?");
+
+    const msgSupport = messageRepo.seedText(conversation.id, "Buen día estamos sin internet");
+    await useCase.execute({
+      conversationId: conversation.id,
+      correlationId: "corr-unsupp-closed-2",
+      messages: [msgSupport],
+    });
+
+    const createdCases = await caseRepo.listByConversation(conversation.id);
+    expect(createdCases).toHaveLength(1);
+    expect(createdCases[0]!.workflowType).toBe("SUPPORT_INTERNET");
+    const supportDept = await departmentResolver.resolveDepartmentId("SUPPORT_INTERNET");
+    expect(createdCases[0]!.departmentId).toBe(supportDept);
+  });
+
   it("si llega un stub unsupported en el mismo lote junto con una imagen real válida, ignora el stub y procesa la imagen", async () => {
     const scenario = buildScenario();
     const {
