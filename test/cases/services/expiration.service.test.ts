@@ -140,4 +140,37 @@ describe("ExpirationService (docs/spec/02_STATE_MACHINE.md §8)", () => {
     expect(expiredCase).not.toBeNull();
     expect(expiredCase?.status).toBe("EXPIRED");
   });
+
+  it("no expira casos en atención humana (HUMAN_ACTIVE) ni programados (SCHEDULED)", async () => {
+    const caseRepo = new CaseRepositoryFake();
+    const { case: humanCase } = await caseRepo.create({
+      conversationId: "conv-human",
+      workflowType: "HOME_RELOCATION",
+      departmentId: null,
+      context: { workflowType: "HOME_RELOCATION", data: {} },
+      initialState: "WAIT_HUMAN",
+      expiresAt: new Date(Date.now() - 60_000),
+    });
+    const storedHuman = (await caseRepo.findById(humanCase.id))!.case;
+    storedHuman.status = "HUMAN_ACTIVE";
+    storedHuman.lastActivityAt = new Date(Date.now() - 48 * 60 * 60 * 1000);
+
+    const { case: scheduledCase } = await caseRepo.create({
+      conversationId: "conv-sched",
+      workflowType: "HOME_RELOCATION",
+      departmentId: null,
+      context: { workflowType: "HOME_RELOCATION", data: {} },
+      initialState: "WAIT_HUMAN",
+      expiresAt: new Date(Date.now() - 60_000),
+    });
+    const storedScheduled = (await caseRepo.findById(scheduledCase.id))!.case;
+    storedScheduled.status = "SCHEDULED";
+    storedScheduled.lastActivityAt = new Date(Date.now() - 48 * 60 * 60 * 1000);
+
+    const service = new ExpirationService(caseRepo, silentLogger);
+    expect(service.isExpired(storedHuman)).toBe(false);
+    expect(service.isExpired(storedScheduled)).toBe(false);
+    expect(await service.expireCase(humanCase.id)).toBeNull();
+    expect(await service.expireCase(scheduledCase.id)).toBeNull();
+  });
 });

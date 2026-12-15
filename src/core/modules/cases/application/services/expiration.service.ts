@@ -1,4 +1,4 @@
-import { TERMINAL_CASE_STATUSES, type Case } from "../../domain/case.entity";
+import { TERMINAL_CASE_STATUSES, type Case, type CaseStatus } from "../../domain/case.entity";
 import type { CaseRepositoryPort } from "../ports/case.repository.port";
 import type { AuditRepositoryPort } from "../../../audit/application/ports/audit.repository.port";
 import type { MessageRepositoryPort } from "../../../conversations/application/ports/message.repository.port";
@@ -55,7 +55,12 @@ export class ExpirationService {
   }
 
   isExpired(caseEntity: Case, now: Date = new Date()): boolean {
-    if (TERMINAL_CASE_STATUSES.includes(caseEntity.status)) {
+    const nonExpirableStatuses: readonly CaseStatus[] = [
+      ...TERMINAL_CASE_STATUSES,
+      "HUMAN_ACTIVE",
+      "SCHEDULED",
+    ];
+    if (nonExpirableStatuses.includes(caseEntity.status)) {
       return false;
     }
     if (caseEntity.expiresAt !== null) {

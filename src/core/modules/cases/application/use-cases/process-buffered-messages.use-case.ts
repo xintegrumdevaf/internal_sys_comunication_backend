@@ -222,10 +222,15 @@ export class ProcessBufferedMessagesUseCase {
         // docs/spec/02_STATE_MACHINE.md §8: Expiración perezosa.
         // Si el caso candidato ya venció por inactividad (>24h), no bloquea abrir un caso nuevo ni silencia el bot.
         // Un agente/campaña que escribió en las últimas 24h o un documento adjunto entrante mantiene vivo el caso.
-        const isCaseExpired = this.deps.expirationService
-          ? this.deps.expirationService.isExpired(targetCase)
-          : (targetCase.expiresAt !== null && targetCase.expiresAt.getTime() <= Date.now()) ||
-            (targetCase.expiresAt === null && Date.now() - targetCase.lastActivityAt.getTime() >= 24 * 60 * 60 * 1000);
+        const isHumanOrScheduled =
+          targetCase.status === "HUMAN_ACTIVE" ||
+          targetCase.status === "SCHEDULED";
+        const isCaseExpired = isHumanOrScheduled
+          ? false
+          : this.deps.expirationService
+            ? this.deps.expirationService.isExpired(targetCase)
+            : (targetCase.expiresAt !== null && targetCase.expiresAt.getTime() <= Date.now()) ||
+              (targetCase.expiresAt === null && Date.now() - targetCase.lastActivityAt.getTime() >= 24 * 60 * 60 * 1000);
 
         if (isCaseExpired && humanIntervenedRecently) {
           log.info(
