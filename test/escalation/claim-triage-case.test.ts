@@ -237,7 +237,7 @@ describe("Claim & Act on Triage Case by standard agent", () => {
     expect(afterReply?.case.departmentId).toBe(billing.id);
   });
 
-  it("mantiene el departamento especializado si el caso ya pertenecía a otro departamento no-general", async () => {
+  it("actualiza el departamento del caso y registra el cambio cuando lo reclama un agente de otro departamento", async () => {
     const { caseRepo, conversationRepo, escalationRepo, agentRepo, departmentRepo, claimCase } = build();
     const support = departmentRepo.seed({ slug: "support", name: "Soporte" });
     const billing = departmentRepo.seed({ slug: "facturacion", name: "Facturación" });
@@ -283,8 +283,9 @@ describe("Claim & Act on Triage Case by standard agent", () => {
 
     const claimed = await caseRepo.findById(supportCase.id);
     expect(claimed?.case.assignedAgentId).toBe(emilie.id);
-    // Debe mantener Soporte porque NO era General ni triage
-    expect(claimed?.case.departmentId).toBe(support.id);
+    expect(claimed?.case.departmentId).toBe(billing.id);
+    const updatedEsc = await escalationRepo.findByCaseId(supportCase.id);
+    expect(updatedEsc?.departmentId).toBe(billing.id);
   });
 
   it("reabre conversacion resuelta, limpia schedulingMetadata, cancela caso hermano y bloquea carrera al reclamar", async () => {

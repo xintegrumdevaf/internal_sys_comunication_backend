@@ -1246,7 +1246,7 @@ export class ProcessBufferedMessagesUseCase {
         if (this.deps.escalationService) {
           await this.deps.escalationService.escalateExistingCase({
             caseId: routedCaseId,
-            reason: `Enrutado por contexto al motivo "${contextCatalogRouting.label}"`,
+            reason: "Derivación automática según consulta del cliente",
             correlationId,
           });
         }
@@ -1463,8 +1463,25 @@ export class ProcessBufferedMessagesUseCase {
               missingFields: ["amount", "reference"],
               waitingAttempts: 0,
             });
-            const replyMessage =
-              "Para poder verificar y registrar tu pago en el sistema, por favor envíanos una foto o captura del comprobante de transferencia o depósito bancario.";
+            const fallbackReply =
+              "Entiendo, con gusto lo verificamos. ¿Me podrías compartir por favor la foto o captura del comprobante de transferencia o depósito para validarlo en el sistema?";
+            let replyMessage = fallbackReply;
+            try {
+              const composed = await this.deps.aiProvider.composeReply({
+                templateKey: "WAITING_USER_RECEIPT",
+                templateText: fallbackReply,
+                customerText: text,
+                context: {
+                  workflowType: "RECORD_PAYMENT",
+                },
+                correlationId,
+              });
+              if (composed?.trim()) {
+                replyMessage = composed.trim();
+              }
+            } catch {
+              // fallback a plantilla cordial
+            }
             await this.deliverFixedReply({
               conversationId,
               correlationId,
@@ -1497,6 +1514,40 @@ export class ProcessBufferedMessagesUseCase {
           });
           return;
         }
+      }
+
+      // Circuit Breaker anti-bucle: si la IA ya respondió recientemente una consulta de saldo automática
+      // y el cliente vuelve a escribir insistiendo o quejándose, no volver a ejecutar CHECK_BALANCE ni auto-cerrar.
+      const recentlyAutoRepliedBalance =
+        !decision.resumeCaseId &&
+        interpretation.intent === "CHECK_BALANCE" &&
+        recentMessages.some(
+          (m) =>
+            m.author === "bot" &&
+            Date.now() - m.createdAt.getTime() < 30 * 60 * 1000 &&
+            (m.body?.toLowerCase().includes("ningún saldo pendiente") ||
+              m.body?.toLowerCase().includes("saldo pendiente")),
+        );
+      if (recentlyAutoRepliedBalance && this.deps.escalationService) {
+        log.info(
+          { caseId: targetCaseId, conversationId, intent: interpretation.intent },
+          "circuit breaker anti-bucle: CHECK_BALANCE repetido en <30min; escalando a humano",
+        );
+        const { customerMessage } = await this.deps.escalationService.escalateExistingCase({
+          caseId: targetCaseId,
+          reason: "Cliente insiste tras consulta de saldo automática",
+          correlationId,
+        });
+        await this.deps.caseRepo.setAutomationEnabled(targetCaseId, false, {
+          reason: "CHECK_BALANCE_LOOP_BREAKER",
+        });
+        await this.deliverFixedReply({
+          conversationId,
+          correlationId,
+          body: customerMessage,
+          log,
+        });
+        return;
       }
 
       const seededEntities = seedPurposeEntities(

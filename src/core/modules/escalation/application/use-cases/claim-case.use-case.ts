@@ -71,16 +71,26 @@ export class ClaimCaseUseCase {
       await this.deps.caseRepo.setAssignedAgent(aggregate.case.id, agent.id);
     }
 
-    // Si el caso está en el pool de triage (sin departamento) o asignado a General/fallback,
-    // y el agente pertenece a un departamento especializado, adopta el departamento del agente.
+    // Si el caso está en el pool de triage (sin departamento), asignado a General/fallback,
+    // o el agente que lo reclama no pertenece al departamento actual del caso,
+    // adopta el departamento principal del agente.
+    const previousDepartmentId = aggregate.case.departmentId;
     const isGeneralOrTriage = await isGeneralDepartment(
       this.deps.departmentRepo,
-      aggregate.case.departmentId,
+      previousDepartmentId,
     );
+    const agentBelongsToCaseDept =
+      previousDepartmentId !== null &&
+      (agent.primaryDepartmentId === previousDepartmentId ||
+        (agent.departmentIds ?? []).includes(previousDepartmentId));
     const targetDepartmentId =
-      isGeneralOrTriage && agent.primaryDepartmentId
+      (isGeneralOrTriage || !agentBelongsToCaseDept) && agent.primaryDepartmentId
         ? agent.primaryDepartmentId
-        : aggregate.case.departmentId ?? agent.primaryDepartmentId ?? null;
+        : previousDepartmentId ?? agent.primaryDepartmentId ?? null;
+    const departmentChanged =
+      previousDepartmentId !== null &&
+      targetDepartmentId !== null &&
+      previousDepartmentId !== targetDepartmentId;
 
     const nextContext = clearSchedulingMetadata(aggregate.case.context);
 
@@ -157,16 +167,30 @@ export class ClaimCaseUseCase {
       via: "claim",
     });
 
+    if (departmentChanged) {
+      await this.deps.caseRepo.appendEvent(aggregate.case.id, "CASE_DEPARTMENT_CHANGED", {
+        fromDepartmentId: previousDepartmentId,
+        toDepartmentId: targetDepartmentId,
+        agentUserId: agent.id,
+        reason: "CLAIMED_BY_OTHER_DEPARTMENT_AGENT",
+      });
+    }
+
     const dept = targetDepartmentId
       ? await this.deps.departmentRepo.findById(targetDepartmentId)
       : null;
+    const previousDept = departmentChanged && previousDepartmentId
+      ? await this.deps.departmentRepo.findById(previousDepartmentId)
+      : null;
 
     if (this.deps.messageRepo) {
-      const deptSuffix = dept ? ` en el área ${dept.name}` : "";
+      const body = departmentChanged
+        ? `👤 ${agent.name} reclamó y tomó atención del caso (área actualizada de ${previousDept?.name ?? previousDepartmentId} a ${dept?.name ?? targetDepartmentId}).`
+        : `👤 ${agent.name} reclamó y tomó atención del caso${dept ? ` en el área ${dept.name}` : ""}.`;
       const sysMsg = await this.deps.messageRepo.insertOutbound({
         conversationId: aggregate.case.conversationId,
         author: "system",
-        body: `👤 ${agent.name} reclamó y tomó atención del caso${deptSuffix}.`,
+        body,
         caseId: aggregate.case.id,
         agentId: agent.id,
         status: "sent",
@@ -191,6 +215,12 @@ export class ClaimCaseUseCase {
         assignedAgentName: agent.name,
         departmentId: targetDepartmentId,
         departmentName: dept?.name ?? null,
+        ...(departmentChanged
+          ? {
+              previousDepartmentId,
+              previousDepartmentName: previousDept?.name ?? null,
+            }
+          : {}),
         reason: "HUMAN_CLAIMED",
       },
     });
