@@ -3121,4 +3121,93 @@ describe("ProcessBufferedMessagesUseCase (docs/spec/05_BUILD_PLAN.md Etapa 2+5)"
     const sentBodies = whatsappSender.sent.map((m) => m.body).join("\n");
     expect(sentBodies).not.toContain("Estamos verificando tu comprobante de pago");
   });
+
+  it("no hereda motivo human_direct del historial previo ante un saludo puro sin tokens útiles ('Buenas tardes')", async () => {
+    const scenario = buildScenario();
+    const {
+      caseRepo,
+      conversationRepo,
+      messageRepo,
+      whatsappSender,
+      departmentResolver,
+      arbitrationService,
+      engine,
+      advanceCase,
+      composeReply,
+      transcribeAudio,
+      extractReceiptData,
+    } = scenario;
+
+    const conversation = conversationRepo.createOpen();
+    await messageRepo.insertInbound({
+      conversationId: conversation.id,
+      externalId: "hist-bank-1",
+      body: "Hice un pago realizado en banco equivocado ayer",
+    });
+
+    let contextCatalogCalled = false;
+    let escalated = false;
+    const fakeDepartmentResolver = {
+      resolveDepartmentId: (wf: string, intent?: string) =>
+        departmentResolver.resolveDepartmentId(wf, intent),
+      resolveBestRoutingForContext: async () => {
+        contextCatalogCalled = true;
+        return {
+          id: "route-wrong-bank",
+          departmentId: "dept-billing",
+          intentKey: "billing.wrong_bank",
+          label: "Pago realizado en banco equivocado",
+          description: "Pago realizado en banco equivocado",
+          workflowType: "GENERAL_INQUIRY",
+          handlingMode: "human_direct" as const,
+          active: true,
+        };
+      },
+      getDepartmentName: () => "Facturación",
+    } as unknown as typeof departmentResolver;
+
+    const escalationService = {
+      escalateExistingCase: async () => {
+        escalated = true;
+        return { customerMessage: "" };
+      },
+      sendToTriage: async () => ({ customerMessage: "" }),
+    } as unknown as EscalationService;
+
+    const useCase = new ProcessBufferedMessagesUseCase({
+      caseRepo,
+      conversationRepo,
+      messageRepo,
+      whatsappSender,
+      departmentResolver: fakeDepartmentResolver,
+      arbitrationService,
+      interpretationProvider: new QueuedInterpretationProvider([
+        {
+          type: "UNCLEAR",
+          intent: "general.inquiry",
+          entities: {},
+          confidence: 0.4,
+        },
+      ]),
+      engine,
+      advanceCase,
+      composeReply,
+      transcribeAudio,
+      extractReceiptData,
+      escalationService,
+      logger: silentLogger,
+    });
+
+    const greeting = messageRepo.seedText(conversation.id, "Buenas tardes");
+    await useCase.execute({
+      conversationId: conversation.id,
+      correlationId: "corr-pure-greeting-no-inherit",
+      messages: [greeting],
+    });
+
+    expect(contextCatalogCalled).toBe(false);
+    expect(escalated).toBe(false);
+    expect(whatsappSender.sent).toHaveLength(1);
+    expect(whatsappSender.sent[0]!.body).not.toContain("derivamos al área");
+  });
 });

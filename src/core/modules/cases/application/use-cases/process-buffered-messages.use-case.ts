@@ -25,7 +25,10 @@ import { resolveReplyTemplate } from "../services/resolve-reply-template";
 import { type WorkflowEngine } from "../engine/workflow-engine";
 import { type AdvanceCaseUseCase } from "./advance-case.use-case";
 import { normalizeNationalId } from "../../../customers/domain/national-id";
-import type { DepartmentRoutingService } from "../../../departments/application/services/department-routing.service";
+import {
+  tokenizeRoutingText,
+  type DepartmentRoutingService,
+} from "../../../departments/application/services/department-routing.service";
 import { ExpirationService } from "../services/expiration.service";
 import { checkCustomerGuardrails } from "../../domain/guardrails";
 import type { ConversationIdentityPort } from "../../../customers/application/ports/conversation-identity.port";
@@ -558,13 +561,15 @@ export class ProcessBufferedMessagesUseCase {
         ReturnType<NonNullable<typeof this.deps.departmentResolver>["resolveBestRoutingForContext"]>
       > = null;
 
+      const currentMessageHasRoutingTokens = tokenizeRoutingText(text).length > 0;
       const shouldConsultCatalogByContext =
         !visualReceipt &&
         !reportsOutage &&
         (hasDocumentAttachment ||
-          hasRecentOutboundDocument ||
-          interpretation.intent === "general.inquiry" ||
-          interpretation.confidence < 0.75);
+          (currentMessageHasRoutingTokens &&
+            (hasRecentOutboundDocument ||
+              interpretation.intent === "general.inquiry" ||
+              interpretation.confidence < 0.75)));
 
       if (shouldConsultCatalogByContext && this.deps.departmentResolver) {
         const recentContextText = [

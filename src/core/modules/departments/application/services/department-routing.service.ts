@@ -13,6 +13,31 @@ export interface DynamicPromptIntent {
   departmentId: string;
 }
 
+const ROUTING_STOPWORDS = new Set([
+  "para", "como", "pero", "este", "esta", "esto", "hola", "gracias", "buenas", "buenos",
+  "tardes", "dias", "noches", "favor", "cliente", "cuando", "donde", "tiene", "puede",
+  "quiere", "estoy", "necesito", "solo", "sobre", "desde", "hasta", "porque", "aunque",
+  "entre", "hacia", "quien", "cual", "unos", "unas", "ellos", "ellas", "usted", "ustedes",
+  "archivo", "adjunto", "documento", "enviado", "recibido",
+]);
+
+function normalizeRoutingText(value: string): string {
+  return value
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "");
+}
+
+export function tokenizeRoutingText(value: string): string[] {
+  return Array.from(
+    new Set(
+      normalizeRoutingText(value)
+        .split(/[^a-z0-9]+/)
+        .filter((t) => t.length >= 3 && !ROUTING_STOPWORDS.has(t)),
+    ),
+  );
+}
+
 export class DepartmentRoutingService {
   private cache: DepartmentCaseRouting[] = [];
   private departmentSlugMap = new Map<string, string>(); // departmentId -> slug
@@ -256,43 +281,20 @@ export class DepartmentRoutingService {
     await this.ensureLoaded();
     if (this.cache.length === 0) return null;
 
-    const strip = (s: string) =>
-      s
-        .toLowerCase()
-        .normalize("NFD")
-        .replace(/[\u0300-\u036f]/g, "");
-
-    const stopwords = new Set([
-      "para", "como", "pero", "este", "esta", "esto", "hola", "gracias", "buenas", "buenos",
-      "tardes", "dias", "noches", "favor", "cliente", "cuando", "donde", "tiene", "puede",
-      "quiere", "estoy", "necesito", "solo", "sobre", "desde", "hasta", "porque", "aunque",
-      "entre", "hacia", "quien", "cual", "unos", "unas", "ellos", "ellas", "usted", "ustedes",
-      "archivo", "adjunto", "documento", "enviado", "recibido",
-    ]);
-
-    const tokenize = (s: string): string[] =>
-      Array.from(
-        new Set(
-          strip(s)
-            .split(/[^a-z0-9]+/)
-            .filter((t) => t.length >= 3 && !stopwords.has(t)),
-        ),
-      );
-
-    const msgTokens = tokenize(params.messageText);
-    const ctxTokens = tokenize(params.recentContextText ?? "");
+    const msgTokens = tokenizeRoutingText(params.messageText);
+    const ctxTokens = tokenizeRoutingText(params.recentContextText ?? "");
     const isShortContinuation = /\b(acepto|conforme|de\s+acuerdo|listo|confirmo|instalacion)\b/.test(
-      strip(params.messageText),
+      normalizeRoutingText(params.messageText),
     );
 
     let best: { routing: DepartmentCaseRouting; score: number } | null = null;
 
     for (const r of this.cache) {
-      const labelNorm = strip(r.label);
-      const descNorm = strip(r.description);
-      const keyNorm = strip(r.intentKey);
-      const deptNameNorm = strip(this.departmentNameMap.get(r.departmentId) ?? "");
-      const deptSlugNorm = strip(this.departmentSlugMap.get(r.departmentId) ?? "");
+      const labelNorm = normalizeRoutingText(r.label);
+      const descNorm = normalizeRoutingText(r.description);
+      const keyNorm = normalizeRoutingText(r.intentKey);
+      const deptNameNorm = normalizeRoutingText(this.departmentNameMap.get(r.departmentId) ?? "");
+      const deptSlugNorm = normalizeRoutingText(this.departmentSlugMap.get(r.departmentId) ?? "");
 
       let semanticScore = 0;
 
