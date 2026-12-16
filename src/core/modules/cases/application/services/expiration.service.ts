@@ -55,12 +55,15 @@ export class ExpirationService {
   }
 
   isExpired(caseEntity: Case, now: Date = new Date()): boolean {
-    const nonExpirableStatuses: readonly CaseStatus[] = [
+    const nonExpirableStatuses: readonly string[] = [
       ...TERMINAL_CASE_STATUSES,
       "HUMAN_ACTIVE",
       "SCHEDULED",
     ];
-    if (nonExpirableStatuses.includes(caseEntity.status)) {
+    if (
+      nonExpirableStatuses.includes(caseEntity.status) ||
+      Boolean(caseEntity.context.schedulingMetadata?.scheduledAt)
+    ) {
       return false;
     }
     if (caseEntity.expiresAt !== null) {

@@ -224,7 +224,8 @@ export class ProcessBufferedMessagesUseCase {
         // Un agente/campaña que escribió en las últimas 24h o un documento adjunto entrante mantiene vivo el caso.
         const isHumanOrScheduled =
           targetCase.status === "HUMAN_ACTIVE" ||
-          targetCase.status === "SCHEDULED";
+          (targetCase.status as string) === "SCHEDULED" ||
+          Boolean(targetCase.context.schedulingMetadata?.scheduledAt);
         const isCaseExpired = isHumanOrScheduled
           ? false
           : this.deps.expirationService
@@ -1467,14 +1468,16 @@ export class ProcessBufferedMessagesUseCase {
               "Entiendo, con gusto lo verificamos. ¿Me podrías compartir por favor la foto o captura del comprobante de transferencia o depósito para validarlo en el sistema?";
             let replyMessage = fallbackReply;
             try {
-              const composed = await this.deps.aiProvider.composeReply({
-                templateKey: "WAITING_USER_RECEIPT",
-                templateText: fallbackReply,
-                customerText: text,
-                context: {
-                  workflowType: "RECORD_PAYMENT",
+              const composed = await this.deps.composeReply.execute({
+                caseId: targetCaseId,
+                workflowType: "RECORD_PAYMENT",
+                stepOutcome: {
+                  action: "WAITING_USER_RECEIPT",
+                  status: "WAITING_USER",
                 },
-                correlationId,
+                templateHint: fallbackReply,
+                missingFields: ["amount", "reference"],
+                customerText: text,
               });
               if (composed?.trim()) {
                 replyMessage = composed.trim();
@@ -1521,9 +1524,9 @@ export class ProcessBufferedMessagesUseCase {
       const recentlyAutoRepliedBalance =
         !decision.resumeCaseId &&
         interpretation.intent === "CHECK_BALANCE" &&
-        recentMessages.some(
+        priorChronological.some(
           (m) =>
-            m.author === "bot" &&
+            m.author === "ai" &&
             Date.now() - m.createdAt.getTime() < 30 * 60 * 1000 &&
             (m.body?.toLowerCase().includes("ningún saldo pendiente") ||
               m.body?.toLowerCase().includes("saldo pendiente")),
