@@ -73,20 +73,6 @@ jobs:
       - name: Run tests
         run: pnpm run test
 
-      - name: Deploy to Coolify (Test Environment)
-        if: github.ref == 'refs/heads/test' && success()
-        run: |
-          if [ -n "${{ secrets.COOLIFY_WEBHOOK_TEST }}" ]; then
-            echo "Triggering Coolify Test deployment..."
-            AUTH_HEADER=()
-            if [ -n "${{ secrets.COOLIFY_API_TOKEN }}" ]; then
-              AUTH_HEADER=(-H "Authorization: Bearer ${{ secrets.COOLIFY_API_TOKEN }}")
-            fi
-            curl -sS --fail-with-body --max-time 60 -X POST "${{ secrets.COOLIFY_WEBHOOK_TEST }}" "${AUTH_HEADER[@]}"
-          else
-            echo "COOLIFY_WEBHOOK_TEST is not set. Skipping deployment."
-          fi
-
       - name: Deploy to Coolify (Main Environment)
         if: github.ref == 'refs/heads/main' && success()
         run: |
