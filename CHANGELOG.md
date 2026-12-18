@@ -5,6 +5,8 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Added & Changed
+- **Evitar falsos positivos de `billing.balance` en agradecimientos o cortesías post-cierre (`interpret-message.prompt.ts`)**:
+  - Reforzada la regla semántica de `billing.balance` para exigir petición explícita de saldo/factura/fecha límite, evitando que comentarios de cortesía post-cierre que mencionan `"pagar"` o `"pagando"` disparen `CHECK_BALANCE` ni envíen montos pendientes tras un cierre.
 - **Evitar herencia de motivos `human_direct` desde historial previo ante saludos puros (`department-routing.service.ts`, `process-buffered-messages.use-case.ts`, `process-buffered-messages.use-case.test.ts`)**:
   - *Problema*: Ante mensajes sin intención clara o saludos puros sin palabras útiles (ej. `"Buenas tardes"`, `"Hola"`), `shouldConsultCatalogByContext` consultaba `resolveBestRoutingForContext` usando el historial previo (`recentContextText`), heredando motivos `human_direct` de conversaciones pasadas (como `"Pago realizado en banco equivocado"`) y derivando de inmediato sin preguntar qué necesitaba el cliente.
   - *Cambio*: Extraído `tokenizeRoutingText` en `DepartmentRoutingService` y restringido `shouldConsultCatalogByContext` en `ProcessBufferedMessagesUseCase` para consultar el catálogo por contexto únicamente si hay un documento adjunto o si el mensaje actual contiene al menos un token útil (`tokenizeRoutingText(text).length > 0`). Agregado test unitario de regresión en `process-buffered-messages.use-case.test.ts`.
