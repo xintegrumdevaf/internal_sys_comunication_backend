@@ -5,6 +5,8 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Added & Changed
+- **Endpoint de conteos reales por estado (`conversation.repository.port.ts`, `conversation.repository.pg.ts`, `conversations.router.ts`)**:
+  - Agregado `ConversationRepositoryPg.countByStatus` y `GET /api/conversations/counts` para devolver los totales reales (`open`, `pending`, `resolved`, `closed`) mediante `COUNT(*)` agrupado en SQL sin cargar filas.
 - **Evitar falsos positivos de `billing.balance` en agradecimientos o cortesías post-cierre (`interpret-message.prompt.ts`)**:
   - Reforzada la regla semántica de `billing.balance` para exigir petición explícita de saldo/factura/fecha límite, evitando que comentarios de cortesía post-cierre que mencionan `"pagar"` o `"pagando"` disparen `CHECK_BALANCE` ni envíen montos pendientes tras un cierre.
 - **Evitar herencia de motivos `human_direct` desde historial previo ante saludos puros (`department-routing.service.ts`, `process-buffered-messages.use-case.ts`, `process-buffered-messages.use-case.test.ts`)**:

@@ -30,6 +30,12 @@ export interface ConversationRepositoryPort {
   incrementUnreadCount(id: string): Promise<void>;
   resetUnreadCount(id: string): Promise<void>;
   list(filter: ListConversationsFilter): Promise<Conversation[]>;
+  countByStatus?(filter?: { departmentId?: string; userId?: string }): Promise<{
+    open: number;
+    pending: number;
+    resolved: number;
+    closed: number;
+  }>;
   search(query: string, options?: { limit?: number }): Promise<ConversationSearchMatch[]>;
   /**
    * docs/spec/01_DATA_MODEL.md §3: `active_case_id` solo puede apuntar a un

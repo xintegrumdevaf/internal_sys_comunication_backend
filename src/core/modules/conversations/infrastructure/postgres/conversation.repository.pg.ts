@@ -297,4 +297,46 @@ export class ConversationRepositoryPg implements ConversationRepositoryPort {
         : null,
     }));
   }
+
+  async countByStatus(filter?: { departmentId?: string; userId?: string }): Promise<{
+    open: number;
+    pending: number;
+    resolved: number;
+    closed: number;
+  }> {
+    const conditions: string[] = [];
+    const params: unknown[] = [];
+
+    if (filter?.departmentId) {
+      params.push(filter.departmentId);
+      conditions.push(`EXISTS (
+        SELECT 1 FROM "case" ca
+        WHERE ca.conversation_id = c.id
+          AND ca.department_id = $${params.length}
+      )`);
+    }
+    if (filter?.userId) {
+      params.push(filter.userId);
+      conditions.push(`EXISTS (
+        SELECT 1 FROM "case" ca
+        WHERE ca.conversation_id = c.id
+          AND (ca.assigned_agent_id = $${params.length} OR ca.context->'data'->>'closedByAgentId' = $${params.length})
+      )`);
+    }
+
+    const where = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+    const { rows } = await this.pool.query<{ status: string; total: number }>(
+      `SELECT c.status, COUNT(*)::int AS total FROM conversation c ${where} GROUP BY c.status`,
+      params,
+    );
+
+    const counts = { open: 0, pending: 0, resolved: 0, closed: 0 };
+    for (const row of rows) {
+      if (row.status === "open") counts.open = row.total;
+      else if (row.status === "pending") counts.pending = row.total;
+      else if (row.status === "resolved") counts.resolved = row.total;
+      else if (row.status === "closed") counts.closed = row.total;
+    }
+    return counts;
+  }
 }

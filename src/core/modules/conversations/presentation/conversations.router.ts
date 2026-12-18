@@ -92,6 +92,21 @@ export function createConversationsRouter(deps: ConversationsRouterDeps): Router
     }
   });
 
+  router.get("/api/conversations/counts", async (req, res, next) => {
+    try {
+      requireAuth(req);
+      const departmentId =
+        typeof req.query.departmentId === "string" ? req.query.departmentId : undefined;
+      const userId = typeof req.query.userId === "string" ? req.query.userId : undefined;
+      const counts = deps.conversationRepo?.countByStatus
+        ? await deps.conversationRepo.countByStatus({ departmentId, userId })
+        : { open: 0, pending: 0, resolved: 0, closed: 0 };
+      res.json({ data: counts });
+    } catch (error) {
+      next(error);
+    }
+  });
+
   router.get("/api/conversations/search", async (req, res, next) => {
     try {
       requireAuth(req);
