@@ -5,6 +5,8 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Added & Changed
+- **Evitar que solicitudes de baja/cancelación de servicio disparen `billing.balance` (`interpret-message.prompt.ts`)**:
+  - Incluida explícitamente la solicitud de baja/cancelación/retiro del servicio o equipos dentro de las exclusiones de `billing.balance`, priorizando `REQUEST_HUMAN` (o el motivo dinámico correspondiente) para derivar a un asesor en lugar de auto-cerrar con consulta de saldo.
 - **Endpoint de conteos reales por estado (`conversation.repository.port.ts`, `conversation.repository.pg.ts`, `conversations.router.ts`)**:
   - Agregado `ConversationRepositoryPg.countByStatus` y `GET /api/conversations/counts` para devolver los totales reales (`open`, `pending`, `resolved`, `closed`) mediante `COUNT(*)` agrupado en SQL sin cargar filas.
 - **Evitar falsos positivos de `billing.balance` en agradecimientos o cortesías post-cierre (`interpret-message.prompt.ts`)**:
