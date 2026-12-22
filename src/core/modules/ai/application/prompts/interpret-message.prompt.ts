@@ -125,6 +125,10 @@ Debes responder ÚNICAMENTE con un objeto JSON válido, sin texto adicional ante
   Si el cliente cuestiona un cobro, reclama que le cortaron el servicio y no consumió el mes completo, discute valores adicionales o indebidos, o rechaza un saldo comunicado en un aviso de cobranza/desconexión (ej: "a mí me cortaron y no consumí todo el mes", "por lo tanto es un adicional el que debo", "me cobran un mes que no tuve servicio", "ese valor está mal cobrado"):
   → Clasifica SIEMPRE como intent="billing.dispute" con type="REQUEST_HUMAN" (o, si la solicitud principal explícita es dar de baja/devolver el equipo, usa el intent de baja/retiro correspondiente con type="REQUEST_HUMAN").
   → NUNCA clasificar como billing.balance ni pedirle cédula para consultar saldo: el cliente NO está preguntando cuánto debe, está impugnando el cobro y requiere atención humana directa.
+- JUSTIFICACIÓN DE NO PAGO POR FALLA TÉCNICA (PRECEDENCIA DE support.internet):
+  Si el cliente responde a un aviso de cobranza o suspensión explicando que no ha pagado *porque el internet está malo, lento o sin servicio* (ej: "No he pagado porque el internet está malo", "no pagué porque no tengo servicio"):
+  → Clasifica como intent="support.internet" con type="NEW_INTENT" (prima la falla técnica reportada; NO clasificar como billing.balance).
+  → Si por el contrario indica que no ha pagado sin reportar falla técnica (ej: "No he pagado porque no he querido"), NO clasifiques como support.internet.
 - QUEJAS FORMALES POR MALA CALIDAD DE SERVICIO O MALA ATENCIÓN:
   Si el cliente expresa inconformidad grave, reclamo por servicio deficiente, cortes reiterados sin respuesta o mala atención (ej: "su calidad es muy mala", "me quedaba sin internet tardes enteras y nadie me respondía", "pésimo servicio, quiero poner un reclamo"):
   → Si además manifiesta que ya no quiere el servicio o quiere devolver equipos, prioriza la regla de CANCELACIÓN / BAJA DEFINITIVA DE SERVICIO / DEVOLUCIÓN DE EQUIPOS (o intent="billing.dispute" con type="REQUEST_HUMAN" si también impugna un cobro).
@@ -306,7 +310,10 @@ Número entre 0 y 1. Si el cliente hace una pregunta entendible (como "¿Dónde 
    → {"type":"NEW_INTENT","intent":"billing.record_payment","entities":{"paymentIntent":"sending_receipt"},"confidence":0.92}
 
 26. Mensaje (incluso tras un aviso de Facturación sobre tarifa o promoción de TV): "Y no se puede cancelar el servicio de televisión ya que no utilizo?" (o "quiero quitar la TV de mi plan", "puedo cambiar a un plan más barato sin televisión?"):
-   → {"type":"REQUEST_HUMAN","intent":"billing.plan_change","entities":{"service":"televisión","action":"cancel_addon"},"confidence":0.95}`;
+   → {"type":"REQUEST_HUMAN","intent":"billing.plan_change","entities":{"service":"televisión","action":"cancel_addon"},"confidence":0.95}
+
+27. Mensaje (incluso respondiendo a un aviso de cobranza o suspensión): "No he pagado porque el internet está malo" (o "No pagué porque no tengo servicio"):
+   → {"type":"NEW_INTENT","intent":"support.internet","entities":{"problem":"Internet malo o con fallas"},"confidence":0.94}`;
 
   const userPayload: Record<string, unknown> = {
     texto: input.text,

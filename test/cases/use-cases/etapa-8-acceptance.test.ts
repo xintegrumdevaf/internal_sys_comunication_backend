@@ -47,7 +47,7 @@ function textMessages(
 }
 
 describe("Etapa 8 — BILLING_BALANCE y SALES_PACKAGES end-to-end", () => {
-  it("billing.balance: pide cedula, consulta saldo y responde con monto (no UNSUPPORTED)", async () => {
+  it("billing.balance: pide cedula, consulta saldo y deriva a Facturación cuando hay deuda", async () => {
     const caseRepo = new CaseRepositoryFake();
     const conversationRepo = new ConversationRepositoryFake();
     const messageRepo = new MessageRepositoryFake();
@@ -130,13 +130,15 @@ describe("Etapa 8 — BILLING_BALANCE y SALES_PACKAGES end-to-end", () => {
     });
 
     const after = (await caseRepo.findById(cases[0]!.id))!.case;
-    expect(after.status).toBe("COMPLETED");
+    expect(after.status).toBe("ESCALATED");
+    const updatedConv = await conversationRepo.findById(conversation.id);
+    expect(updatedConv?.activeCaseId).toBeNull();
     if (after.context.workflowType !== "BILLING_BALANCE") throw new Error("unreachable");
     expect(after.context.data.balance?.amount).toBe(45.5);
 
     const lastBody = whatsappSender.sent[whatsappSender.sent.length - 1]!.body;
     expect(lastBody).toMatch(/45\.50|45\.5/);
-    expect(lastBody.toLowerCase()).toContain("comprobante");
+    expect(lastBody).toContain("Facturación");
     expect(gateway.actionsCalledFor("VALIDATE_CLIENT")).toBe(1);
     expect(gateway.actionsCalledFor("CHECK_BALANCE")).toBe(1);
   });
@@ -360,11 +362,12 @@ describe("Etapa 8 — BILLING_BALANCE y SALES_PACKAGES end-to-end", () => {
     expect(whatsappSender.sent[0]!.body).toMatch(/500/);
   });
 
-  it("resolveReplyTemplate BILLING con deuda: monto + comprobante", () => {
+  it("resolveReplyTemplate BILLING con deuda: monto + derivación a Facturación", () => {
     const resolved = resolveReplyTemplate({
       definition: billingBalanceWorkflow,
       outcome: {
-        type: "COMPLETED",
+        type: "ESCALATED",
+        reason: "BILLING_DEBT_ESCALATED",
         context: {
           workflowType: "BILLING_BALANCE",
           data: { purpose: "balance", balance: { hasDebt: true, amount: 45.5 } },
@@ -376,9 +379,10 @@ describe("Etapa 8 — BILLING_BALANCE y SALES_PACKAGES end-to-end", () => {
       },
     });
     expect(resolved.action).toBe("RESPOND_DEBT_WITH_OPTIONS");
+    expect(resolved.status).toBe("ESCALATED");
     expect(resolved.resultVars.debt).toBe("45.50");
     expect(resolved.templateHint).toContain("{{debt}}");
-    expect(resolved.templateHint.toLowerCase()).toContain("comprobante");
+    expect(resolved.templateHint).toContain("Facturación");
   });
 
   it("resolveReplyTemplate BILLING sin deuda: NO menciona comprobante ni invita a enviar", () => {

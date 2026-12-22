@@ -5,6 +5,10 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Added & Changed
+- **Derivación automática a Facturación en `BILLING_BALANCE` cuando hay saldo pendiente, precedencia NLU por falla técnica y fix SQL en conteos (`billing-balance.workflow.ts`, `resolve-reply-template.ts`, `interpret-message.prompt.ts`, `conversation.repository.pg.ts`, `docs/spec/02_STATE_MACHINE.md`)**:
+  - Actualizado `RESPOND_DEBT_WITH_OPTIONS` en `BILLING_BALANCE` para escalar a **Facturación** (`ESCALATED`, motivo `BILLING_DEBT_ESCALATED`) en lugar de auto-cerrar el caso cuando el cliente envía su cédula y tiene deuda (`hasDebt = true`), manteniendo el monto pendiente en la respuesta de derivación y actualizando `docs/spec/02_STATE_MACHINE.md` (§15) y las pruebas (`billing-balance.workflow.test.ts`, `resolve-reply-template.test.ts`, `etapa-8-acceptance.test.ts`).
+  - Agregada regla y ejemplo en `interpret-message.prompt.ts` (respaldada en `interpret-dispute-and-complaint.test.ts`) para clasificar como `support.internet` cuando el cliente justifica un no pago reportando falla técnica (ej. *"No he pagado porque el internet está malo"*), sin afectar casos puramente de cobranza sin falla técnica.
+  - Corregido error `operator does not exist: text = uuid` en `ConversationRepositoryPg.countByStatus` (`/api/conversations/counts`) al filtrar por `userId`, agregando cast explícito `::uuid` y `($1::uuid)::text` en la comparación con `closedByAgentId`.
 - **Evitar que solicitudes de baja/cancelación de servicio disparen `billing.balance` (`interpret-message.prompt.ts`)**:
   - Incluida explícitamente la solicitud de baja/cancelación/retiro del servicio o equipos dentro de las exclusiones de `billing.balance`, priorizando `REQUEST_HUMAN` (o el motivo dinámico correspondiente) para derivar a un asesor en lugar de auto-cerrar con consulta de saldo.
 - **Endpoint de conteos reales por estado (`conversation.repository.port.ts`, `conversation.repository.pg.ts`, `conversations.router.ts`)**:

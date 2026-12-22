@@ -200,7 +200,7 @@ stateDiagram-v2
     CHECK_BALANCE --> RESPOND_NO_DEBT: hasDebt=false
     RESPOND_NO_DEBT --> [*]: COMPLETED
     CHECK_BALANCE --> RESPOND_DEBT_WITH_OPTIONS: hasDebt=true
-    RESPOND_DEBT_WITH_OPTIONS --> [*]: COMPLETED
+    RESPOND_DEBT_WITH_OPTIONS --> [*]: ESCALATED (Facturación)
 
     [*] --> RESPOND_PAYMENT_METHODS: entrada por intent=billing.payment_methods (pide cuentas para depositar/transferir)
     RESPOND_PAYMENT_METHODS --> WAITING_USER_RECEIPT: entrega cuentas autorizadas sin exigir cédula
@@ -211,7 +211,7 @@ stateDiagram-v2
 
 **Reglas duras de plantillas y veracidad de negocio:**
 - `RESPOND_NO_DEBT` (hasDebt=false): confirma que no hay saldo pendiente. **Nunca** menciona comprobantes, pagos, ni invita a enviar nada — no hay nada que conciliar.
-- `RESPOND_DEBT_WITH_OPTIONS` (hasDebt=true): muestra el monto exacto (obligatorio, `06_AI_PROMPTS.md` §4) y **solo ahí** tiene sentido invitar a enviar el comprobante si ya pagó, o explicar formas de pago si no.
+- `RESPOND_DEBT_WITH_OPTIONS` (hasDebt=true): muestra el monto exacto (obligatorio, `06_AI_PROMPTS.md` §4) y deriva automáticamente a **Facturación** (`ESCALATED`, `BILLING_DEBT_ESCALATED`) para que un asesor gestione el pago o aclaración del cliente.
 - `RESPOND_PAYMENT_METHODS`: entrega de forma directa y clara las cuentas bancarias corrientes autorizadas (Banco Pichincha, Banco Guayaquil, Produbanco) para realizar el depósito o transferencia, sin forzar al cliente a ingresar su cédula, y dejándolo en espera del comprobante.
 - **Prohibición estricta de falsa confirmación de pago**: Si el cliente reporta haber pagado pero no envía imagen o documento de comprobante (`visualReceipt === false`), el sistema **nunca** afirma que el pago ha sido recibido ni que se está verificando. En su lugar, solicita amablemente la foto o comprobante para poder registrarlo.
 - **Validación humana obligatoria para comprobantes visuales (Opción A)**: Todo comprobante visual adjunto (imagen o documento, incluso cuando el OCR extrae cédula + monto + referencia completos) se deriva siempre a **Facturación/Cartera** (`PAYMENT_RECEIPT_ESCALATED`, `payment.status = "PENDING"`) sin ejecutar `RECORD_PAYMENT` automático y nunca puede ser interceptado por `CLOSING_ACKNOWLEDGMENT`.

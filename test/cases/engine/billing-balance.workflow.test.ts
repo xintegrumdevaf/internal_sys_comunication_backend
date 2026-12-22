@@ -36,7 +36,7 @@ describe("billingBalanceWorkflow (Etapa 8)", () => {
     expect(gateway.actionsCalledFor("VALIDATE_CLIENT")).toBe(0);
   });
 
-  it("consulta saldo con deuda: CHECK_BALANCE → RESPOND_DEBT_WITH_OPTIONS → COMPLETED", async () => {
+  it("consulta saldo con deuda: CHECK_BALANCE → RESPOND_DEBT_WITH_OPTIONS → ESCALATED", async () => {
     const engine = new WorkflowEngine([billingBalanceWorkflow]);
     const gateway = new N8nGatewayFake({
       VALIDATE_CLIENT: () => ({
@@ -71,7 +71,10 @@ describe("billingBalanceWorkflow (Etapa 8)", () => {
       "BILLING_BALANCE",
       baseInput("RESPOND_DEBT_WITH_OPTIONS", step2.context, gateway),
     );
-    expect(step3.type).toBe("COMPLETED");
+    expect(step3).toMatchObject({
+      type: "ESCALATED",
+      reason: "BILLING_DEBT_ESCALATED",
+    });
   });
 
   it("consulta saldo sin deuda: CHECK_BALANCE → RESPOND_NO_DEBT → COMPLETED", async () => {

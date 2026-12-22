@@ -104,6 +104,32 @@ describe("resolveReplyTemplate — WAITING_USER_DISAMBIGUATE", () => {
     expect(resolved.templateHint).toContain("cuenta bancaria autorizados vigentes");
   });
 
+  it("emite mensaje de derivación a Facturación con monto cuando outcome.reason es BILLING_DEBT_ESCALATED", () => {
+    const context: CaseContext = {
+      workflowType: "BILLING_BALANCE",
+      data: {
+        purpose: "balance",
+        balance: { hasDebt: true, amount: 8.98 },
+      },
+    };
+
+    const resolved = resolveReplyTemplate({
+      definition: billingBalanceWorkflow,
+      outcome: {
+        type: "ESCALATED",
+        reason: "BILLING_DEBT_ESCALATED",
+        context,
+      },
+      context,
+    });
+
+    expect(resolved.action).toBe("RESPOND_DEBT_WITH_OPTIONS");
+    expect(resolved.status).toBe("ESCALATED");
+    expect(resolved.resultVars.debt).toBe("8.98");
+    expect(resolved.templateHint).toContain("{{debt}}");
+    expect(resolved.templateHint).toContain("Facturación");
+  });
+
   it("utiliza paymentMethodsInfo dinámico de RAG cuando está presente en lugar de la plantilla estática", () => {
     const context: CaseContext = {
       workflowType: "BILLING_BALANCE",

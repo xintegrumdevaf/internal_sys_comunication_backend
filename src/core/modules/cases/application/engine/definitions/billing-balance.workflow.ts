@@ -294,7 +294,11 @@ const respondNoDebt: WorkflowStateHandler = async ({ context }) => {
 };
 
 const respondDebtWithOptions: WorkflowStateHandler = async ({ context }) => {
-  return { type: "COMPLETED", context };
+  return {
+    type: "ESCALATED",
+    reason: "BILLING_DEBT_ESCALATED",
+    context,
+  };
 };
 
 const waitingReceipt: WorkflowStateHandler = async ({ context, entities }) => {
@@ -403,7 +407,7 @@ const recordPayment: WorkflowStateHandler = async ({
       WAITING_USER_CLIENT: "Para consultar el saldo o registrar tu pago, ¿me confirmas el número de cédula del titular del servicio?",
       WAITING_USER_RECEIPT: "Envíame la foto de tu comprobante de pago (necesitamos el monto y el número de referencia).",
       RESPOND_NO_DEBT: "Revisé tu cuenta y no tienes ningún saldo pendiente en este momento.",
-      RESPOND_DEBT_WITH_OPTIONS: "Revisé tu cuenta y encontré un saldo pendiente de ${{debt}}. Si ya realizaste el pago, envíame la foto del comprobante y lo registro; si no, cuéntame si necesitas ayuda con las formas de pago disponibles.",
+      RESPOND_DEBT_WITH_OPTIONS: "Revisé tu cuenta y encontré un saldo pendiente de ${{debt}}. Te comunico con un asesor de nuestro equipo de Facturación para ayudarte con la gestión de tu pago.",
       COMPLETED: "Listo. {{paymentMessage}} Si necesitas algo más de facturación, escríbenos.",
       ESCALATED: "Con mucho gusto, te comunico con un asesor de nuestro equipo de Facturación para ayudarte con tu solicitud.",
       ACTIVE: "Estamos revisando tu cuenta. Un momento por favor.",

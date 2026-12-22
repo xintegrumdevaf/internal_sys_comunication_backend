@@ -182,6 +182,24 @@ export function resolveReplyTemplate(input: {
     if (outcome.reason === "UNANSWERED_PAYMENT_METHODS") {
       hint =
         "Con mucho gusto, te comunico con un asesor de nuestro equipo de Facturación para que te proporcione los canales y números de cuenta bancaria autorizados vigentes.";
+    } else if (outcome.reason === "BILLING_DEBT_ESCALATED") {
+      const balance = (contextData.balance ?? {}) as Record<string, unknown>;
+      const debtFormatted = formatDebtAmount(balance.amount) ?? formatDebtAmount(balance.debt);
+      hint = debtFormatted
+        ? (templates.RESPOND_DEBT_WITH_OPTIONS ??
+          "Revisé tu cuenta y encontré un saldo pendiente de ${{debt}}. Te comunico con un asesor de nuestro equipo de Facturación para ayudarte con la gestión de tu pago.")
+        : "Revisé tu cuenta y encontré un saldo pendiente. Te comunico con un asesor de nuestro equipo de Facturación para ayudarte con la gestión de tu pago.";
+      return {
+        templateHint: hint,
+        resultVars: {
+          ...flattenContext(contextData),
+          hasDebt: true,
+          debt: debtFormatted ?? "",
+          amount: balance.amount ?? balance.debt,
+        },
+        action: "RESPOND_DEBT_WITH_OPTIONS",
+        status: "ESCALATED",
+      };
     } else if (contextData.allContractsInactive) {
       hint = `Identificamos tu número de cédula, pero tus contratos anteriores figuran como retirados o anulados y actualmente no registras un servicio de internet activo. Te comunicamos con un asesor para asistirte.`;
     }

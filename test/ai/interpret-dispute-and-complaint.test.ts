@@ -67,4 +67,21 @@ describe("buildInterpretMessagePrompt - disputas de cobro y quejas formales", ()
     expect(result.system).toContain("CANCELACIÓN DE SERVICIOS ADICIONALES (TV/TELEVISIÓN)");
     expect(result.system).toContain('"intent":"billing.plan_change"');
   });
+
+  it("incluye regla y ejemplo para priorizar support.internet cuando justifica no pago por falla técnica", () => {
+    const result = buildInterpretMessagePrompt({
+      correlationId: "corr-fault-nonpay-1",
+      conversationId: "conv-fault-nonpay-1",
+      messageId: "msg-fault-nonpay-1",
+      text: "No he pagado porque el internet está malo",
+      conversationSnapshot: {
+        recentMessages: [],
+      },
+    });
+
+    expect(result.system).toContain("JUSTIFICACIÓN DE NO PAGO POR FALLA TÉCNICA");
+    expect(result.system).toContain("No he pagado porque el internet está malo");
+    expect(result.system).toContain("No he pagado porque no he querido");
+    expect(result.system).toContain('"intent":"support.internet"');
+  });
 });

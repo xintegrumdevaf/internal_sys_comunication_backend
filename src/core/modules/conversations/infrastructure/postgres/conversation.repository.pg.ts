@@ -320,7 +320,7 @@ export class ConversationRepositoryPg implements ConversationRepositoryPort {
       conditions.push(`EXISTS (
         SELECT 1 FROM "case" ca
         WHERE ca.conversation_id = c.id
-          AND (ca.assigned_agent_id = $${params.length} OR ca.context->'data'->>'closedByAgentId' = $${params.length})
+          AND (ca.assigned_agent_id = $${params.length}::uuid OR ca.context->'data'->>'closedByAgentId' = ($${params.length}::uuid)::text)
       )`);
     }
 
