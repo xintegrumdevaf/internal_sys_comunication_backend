@@ -381,7 +381,49 @@ describe("AdvanceCaseUseCase (docs/spec/05_BUILD_PLAN.md Etapa 2 + §13)", () =>
     expect((data.contract as { id: string })?.id).toBe("101");
   });
 
-  it("al completar BILLING_BALANCE (RESPOND_DEBT_WITH_OPTIONS), resuelve la conversación para no dejarla ABIERTA sin caso activo", async () => {
+  it("al completar BILLING_BALANCE (RESPOND_NO_DEBT), resuelve la conversación para no dejarla ABIERTA sin caso activo", async () => {
+    const gateway = new N8nGatewayFake({
+      VALIDATE_CLIENT: () => ({
+        success: true,
+        result: {
+          found: true,
+          contractNumbers: 1,
+          contracts: [{ id: "200", name: "Gabriela" }],
+        },
+      }),
+      CHECK_BALANCE: () => ({
+        success: true,
+        result: { hasDebt: false, debt: 0 },
+      }),
+    });
+    const { caseRepo, conversationRepo, advanceCase } = buildUseCase(gateway);
+
+    const conversation = conversationRepo.createOpen({ status: "open", unreadCount: 2 });
+    const { case: created } = await caseRepo.create({
+      conversationId: conversation.id,
+      workflowType: "BILLING_BALANCE",
+      departmentId: "dept-billing",
+      context: { workflowType: "BILLING_BALANCE", data: { purpose: "balance" } },
+      initialState: "WAITING_USER_CLIENT",
+      expiresAt: new Date(Date.now() + 86_400_000),
+    });
+    await conversationRepo.setActiveCaseId(conversation.id, created.id);
+
+    const result = await advanceCase.execute({
+      caseId: created.id,
+      correlationId: "corr-billing-debt-resolved",
+      text: "0105997910",
+      entities: { nationalId: "0105997910" },
+    });
+
+    expect(result.case.status).toBe("COMPLETED");
+    const conversationAfter = await conversationRepo.findById(conversation.id);
+    expect(conversationAfter?.activeCaseId).toBeNull();
+    expect(conversationAfter?.status).toBe("resolved");
+    expect(conversationAfter?.unreadCount).toBe(0);
+  });
+
+  it("al tener deuda en BILLING_BALANCE (RESPOND_DEBT_WITH_OPTIONS), escala a Facturación y mantiene la conversación abierta", async () => {
     const gateway = new N8nGatewayFake({
       VALIDATE_CLIENT: () => ({
         success: true,
@@ -411,16 +453,15 @@ describe("AdvanceCaseUseCase (docs/spec/05_BUILD_PLAN.md Etapa 2 + §13)", () =>
 
     const result = await advanceCase.execute({
       caseId: created.id,
-      correlationId: "corr-billing-debt-resolved",
+      correlationId: "corr-billing-debt-escalated",
       text: "0105997910",
       entities: { nationalId: "0105997910" },
     });
 
-    expect(result.case.status).toBe("COMPLETED");
+    expect(result.case.status).toBe("ESCALATED");
     const conversationAfter = await conversationRepo.findById(conversation.id);
     expect(conversationAfter?.activeCaseId).toBeNull();
-    expect(conversationAfter?.status).toBe("resolved");
-    expect(conversationAfter?.unreadCount).toBe(0);
+    expect(conversationAfter?.status).toBe("open");
   });
 
   it("no marca la conversación como resolved si existe otro caso abierto en atención humana", async () => {
