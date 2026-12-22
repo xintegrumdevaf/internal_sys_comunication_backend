@@ -1,5 +1,6 @@
 import type {
   AgentPerformanceDto,
+  AgentSessionsAnalyticsDto,
   AIEfficiencyDto,
   AnalyticsCaseAttentionMode,
   AnalyticsExportEstimateDto,
@@ -55,4 +56,7 @@ export interface AnalyticsRepositoryPort {
     filter: AnalyticsFilter & { agentId?: string },
     maxRowsPerSheet: number,
   ): Promise<AnalyticsExportEstimateDto>;
+  getAgentSessions(
+    filter: AnalyticsFilter & { agentId?: string },
+  ): Promise<AgentSessionsAnalyticsDto>;
 }

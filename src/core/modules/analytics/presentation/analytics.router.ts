@@ -12,6 +12,7 @@ import type { ListAnalyticsCasesUseCase } from "../application/use-cases/list-an
 import type { ListAnalyticsCustomersUseCase } from "../application/use-cases/list-analytics-customers.use-case";
 import type { GetAnalyticsExportEstimateUseCase } from "../application/use-cases/get-analytics-export-estimate.use-case";
 import type { ExportAnalyticsExcelUseCase } from "../application/use-cases/export-analytics-excel.use-case";
+import type { GetAgentSessionsUseCase } from "../application/use-cases/get-agent-sessions.use-case";
 
 export type AnalyticsRouterDeps = {
   getOverview: GetAnalyticsOverviewUseCase;
@@ -24,6 +25,7 @@ export type AnalyticsRouterDeps = {
   listCustomers?: ListAnalyticsCustomersUseCase;
   getExportEstimate?: GetAnalyticsExportEstimateUseCase;
   exportExcel?: ExportAnalyticsExcelUseCase;
+  getAgentSessions?: GetAgentSessionsUseCase;
 };
 
 const analyticsQuerySchema = z.object({
@@ -76,7 +78,13 @@ function parseSectionsParam(raw?: string): AnalyticsExportSection[] {
   if (!raw || !raw.trim()) {
     return ["summary", "agents"];
   }
-  const allowed = new Set<AnalyticsExportSection>(["summary", "agents", "cases", "customers"]);
+  const allowed = new Set<AnalyticsExportSection>([
+    "summary",
+    "agents",
+    "cases",
+    "customers",
+    "sessions",
+  ]);
   return raw
     .split(",")
     .map((s) => s.trim().toLowerCase())
@@ -244,6 +252,30 @@ export function createAnalyticsRouter(deps: AnalyticsRouterDeps): Router {
           search: extra.search,
           page: extra.page,
           pageSize: extra.pageSize,
+        });
+
+        res.json({ data });
+      } catch (error) {
+        next(error);
+      }
+    });
+  }
+
+  if (deps.getAgentSessions) {
+    const getAgentSessions = deps.getAgentSessions;
+    router.get("/api/analytics/sessions", async (req, res, next) => {
+      try {
+        const actor = requireRole(req, ["manager", "admin"]);
+        const base = parseFilterDates(req.query);
+        const parsed = exportQuerySchema.safeParse(req.query);
+        const agentId = parsed.success ? parsed.data.agentId : undefined;
+
+        const data = await getAgentSessions.execute({
+          actor,
+          from: base.from,
+          to: base.to,
+          departmentId: base.departmentId,
+          agentId,
         });
 
         res.json({ data });

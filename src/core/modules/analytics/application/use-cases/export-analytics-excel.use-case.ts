@@ -17,6 +17,7 @@ const VALID_SECTIONS: ReadonlySet<AnalyticsExportSection> = new Set([
   "agents",
   "cases",
   "customers",
+  "sessions",
 ]);
 
 const MAX_DETAILED_RANGE_DAYS = 92;
@@ -141,6 +142,11 @@ export class ExportAnalyticsExcelUseCase {
           agentId: params.agentId,
           page,
           pageSize,
+        }),
+      loadSessionsData: () =>
+        this.deps.analyticsRepo.getAgentSessions({
+          ...filter,
+          agentId: params.agentId,
         }),
     });
   }

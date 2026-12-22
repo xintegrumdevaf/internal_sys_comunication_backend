@@ -453,6 +453,13 @@ Mecanismo de comunicación con WhatsApp Business Cloud vía el gateway oficial d
 
 ---
 
+## 20b. Analíticas de Asistencia/Sesiones y Evolución de Calidad
+
+- **`GET /api/analytics/sessions`** (`manager` / `admin`): Devuelve resumen global, resumen por persona y detalle de sesiones (`agent_session`) en el rango `from`..`to` (opcionales `departmentId`, `agentId`), incluyendo hora de ingreso/salida, tiempo en el sistema, estado de conexión, activación de asignación automática (`AGENT_SHIFT_STARTED`) y cierres por inactividad (`inactivity_timeout`). También exportable como hoja `sessions` en `GET /api/analytics/export/excel`.
+- **`GET /api/quality/score-evolution`** (`manager` / `admin`): Devuelve la serie temporal del `cordiality_score` por agente y promedio de equipo agrupada por `granularity` (`day` | `week` | `month`) en `from`..`to` (opcionales `departmentId`, `agentId`), junto con la comparación y `deltaScore` frente al período anterior equivalente.
+
+---
+
 ## 21. Qué **no** es HTTP en esta API
 
 - Interpretación IA / compose reply → interno (`AIProviderPort`), no endpoints.

@@ -2,6 +2,7 @@ import ExcelJS from "exceljs";
 import type { Writable } from "node:stream";
 import type {
   AgentPerformanceDto,
+  AgentSessionsAnalyticsDto,
   AIEfficiencyDto,
   AnalyticsExportSection,
   AnalyticsOverviewDto,
@@ -48,6 +49,7 @@ export type StreamAnalyticsExcelInput = {
   loadAgentsData?: () => Promise<AgentPerformanceDto[]>;
   fetchCasesPage?: (page: number, pageSize: number) => Promise<PaginatedAnalyticsCasesDto>;
   fetchCustomersPage?: (page: number, pageSize: number) => Promise<PaginatedAnalyticsCustomersDto>;
+  loadSessionsData?: () => Promise<AgentSessionsAnalyticsDto>;
 };
 
 export function buildAnalyticsExcelFilename(areaLabel: string, now = new Date()): string {
@@ -603,6 +605,156 @@ export async function streamAnalyticsExcelWorkbook(input: StreamAnalyticsExcelIn
       ]);
       warnRow.font = { bold: true, color: { argb: "FFB91C1C" } };
       warnRow.commit();
+    }
+
+    sheet.commit();
+  }
+
+  // ==========================================================
+  // HOJA 5: ASISTENCIA Y SESIONES DE AGENTES
+  // ==========================================================
+  if (input.sections.has("sessions") && input.loadSessionsData) {
+    const data = await input.loadSessionsData();
+    const sheet = workbook.addWorksheet("Asistencia y Sesiones");
+    sheet.columns = [
+      { width: 28 },
+      { width: 28 },
+      { width: 16 },
+      { width: 22 },
+      { width: 20 },
+      { width: 20 },
+      { width: 18 },
+      { width: 16 },
+      { width: 22 },
+      { width: 22 },
+      { width: 18 },
+    ];
+
+    const formatSeconds = (secs: number): string => {
+      const s = Math.max(0, Math.round(secs));
+      const h = Math.floor(s / 3600);
+      const m = Math.floor((s % 3600) / 60);
+      if (h > 0) return `${h}h ${m}m`;
+      if (m > 0) return `${m}m`;
+      return `${s}s`;
+    };
+
+    const formatLogoutReason = (reason: string | null, isConnected: boolean): string => {
+      if (isConnected) return "En línea (Activa)";
+      switch (reason) {
+        case "inactivity_timeout":
+          return "Cerrada por inactividad";
+        case "manual":
+          return "Cierre manual";
+        case "tab_closed":
+          return "Pestaña cerrada";
+        case "superseded":
+          return "Nueva sesión";
+        case "forced":
+          return "Cierre forzado";
+        default:
+          return "Desconectada";
+      }
+    };
+
+    const titleRow = sheet.addRow(["CONTROL DE ASISTENCIA, SESIONES Y CONECTIVIDAD"]);
+    titleRow.font = TITLE_FONT;
+    titleRow.commit();
+
+    const metaRow = sheet.addRow([
+      `Área: ${input.areaLabel}  |  Período: ${periodText}  |  Generado: ${generatedText}`,
+    ]);
+    metaRow.font = NOTE_FONT;
+    metaRow.commit();
+
+    const summaryRow = sheet.addRow([
+      `Ingresos totales: ${data.summary.totalSessions}  |  Personas: ${data.summary.uniqueAgents}  |  Conectados ahora: ${data.summary.connectedNow}  |  Auto-asignación activa: ${data.summary.autoAssignActiveNow}  |  Cierres por inactividad: ${data.summary.inactivityClosures}  |  Tiempo acumulado: ${formatSeconds(data.summary.totalDurationSeconds)}`,
+    ]);
+    summaryRow.font = { bold: true };
+    summaryRow.commit();
+    sheet.addRow([]).commit();
+
+    const sec1Title = sheet.addRow(["RESUMEN POR PERSONA EN EL PERÍODO"]);
+    sec1Title.font = { bold: true, size: 11 };
+    sec1Title.commit();
+
+    const sumHeader = sheet.addRow([
+      "Nombre",
+      "Correo",
+      "Rol",
+      "Departamento",
+      "Primer Ingreso",
+      "Última Actividad",
+      "Ingresos",
+      "Tiempo Total",
+      "Estado Conexión",
+      "Auto-Asignación Actual",
+      "Cierres por Inactividad",
+    ]);
+    styleHeaderRow(sumHeader, 11);
+    sumHeader.commit();
+
+    for (const a of data.byAgent) {
+      const row = sheet.addRow([
+        a.agentName,
+        a.agentEmail,
+        formatRole(a.role),
+        a.primaryDepartmentName ?? "Sin departamento",
+        formatDateEc(a.firstLoginAt),
+        formatDateEc(a.lastActivityAt),
+        a.sessionsCount,
+        formatSeconds(a.totalDurationSeconds),
+        a.isConnectedNow ? "Conectado" : "Desconectado",
+        a.autoAssignEnabledNow
+          ? "Activada"
+          : a.autoAssignActivationsCount > 0
+            ? `Activada ${a.autoAssignActivationsCount}x en período`
+            : "No",
+        a.inactivityClosuresCount,
+      ]);
+      row.alignment = { vertical: "middle" };
+      row.commit();
+    }
+
+    sheet.addRow([]).commit();
+    const sec2Title = sheet.addRow(["DETALLE DE INGRESOS (SESIONES)"]);
+    sec2Title.font = { bold: true, size: 11 };
+    sec2Title.commit();
+
+    const detHeader = sheet.addRow([
+      "Nombre",
+      "Correo",
+      "Rol",
+      "Departamento",
+      "Hora de Ingreso",
+      "Hora de Salida",
+      "Última Actividad",
+      "Tiempo en Sistema",
+      "Estado Conexión",
+      "Activó Auto-Asignación",
+      "Cerrado por Inactividad",
+    ]);
+    styleHeaderRow(detHeader, 11);
+    detHeader.commit();
+
+    for (const s of data.sessions.slice(0, input.maxRowsPerSheet)) {
+      const row = sheet.addRow([
+        s.agentName,
+        s.agentEmail,
+        formatRole(s.role),
+        s.primaryDepartmentName ?? "Sin departamento",
+        formatDateEc(s.loggedInAt),
+        s.loggedOutAt ? formatDateEc(s.loggedOutAt) : "En línea",
+        formatDateEc(s.lastActivityAt),
+        formatSeconds(s.durationSeconds),
+        s.isConnected ? "Conectado" : "Desconectado",
+        s.activatedAutoAssignInSession ? "Sí" : "No",
+        s.closedByInactivity
+          ? "Sí (Inactividad)"
+          : `No (${formatLogoutReason(s.logoutReason, s.isConnected)})`,
+      ]);
+      row.alignment = { vertical: "middle" };
+      row.commit();
     }
 
     sheet.commit();

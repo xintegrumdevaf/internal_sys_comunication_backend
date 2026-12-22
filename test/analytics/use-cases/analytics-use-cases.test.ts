@@ -146,8 +146,25 @@ class AnalyticsRepositoryFake implements AnalyticsRepositoryPort {
       uniqueCustomers: 75,
       agentsCount: 1,
       departmentsCount: 1,
+      sessionsCount: 0,
       maxRowsPerSheet,
       exceedsLimit: false,
+    };
+  }
+
+  async getAgentSessions(filter: AnalyticsFilter) {
+    this.lastFilter = filter;
+    return {
+      summary: {
+        totalSessions: 0,
+        uniqueAgents: 0,
+        connectedNow: 0,
+        autoAssignActiveNow: 0,
+        inactivityClosures: 0,
+        totalDurationSeconds: 0,
+      },
+      byAgent: [],
+      sessions: [],
     };
   }
 }

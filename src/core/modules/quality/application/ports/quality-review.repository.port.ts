@@ -73,6 +73,37 @@ export type QualityReviewDetail = {
   waProfileName: string | null;
 };
 
+export type QualityScoreGranularity = "day" | "week" | "month";
+
+export type QualityScoreEvolutionBucket = {
+  bucket: string;
+  teamAvgScore: number | null;
+  teamReviewsCount: number;
+  byAgent: Record<string, { avgScore: number; reviewsCount: number }>;
+};
+
+export type AgentScoreGrowthSummary = {
+  agentId: string;
+  agentName: string;
+  departmentName: string | null;
+  currentAvgScore: number | null;
+  currentReviewsCount: number;
+  previousAvgScore: number | null;
+  previousReviewsCount: number;
+  deltaScore: number | null;
+  trendPoints: Array<{ bucket: string; avgScore: number; reviewsCount: number }>;
+};
+
+export type QualityScoreEvolutionDto = {
+  granularity: QualityScoreGranularity;
+  from: string;
+  to: string;
+  previousFrom: string;
+  previousTo: string;
+  buckets: QualityScoreEvolutionBucket[];
+  agents: AgentScoreGrowthSummary[];
+};
+
 export type AgentQualityStats = {
   agentId: string;
   agentName: string;
@@ -156,4 +187,11 @@ export interface QualityReviewRepositoryPort {
     to: Date,
     departmentIds?: string[] | null,
   ): Promise<AgentQualityStats[]>;
+  getScoreEvolution?(input: {
+    from: Date;
+    to: Date;
+    granularity: QualityScoreGranularity;
+    departmentIds?: string[] | null;
+    agentId?: string;
+  }): Promise<QualityScoreEvolutionDto>;
 }

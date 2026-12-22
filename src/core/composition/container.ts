@@ -215,6 +215,7 @@ import { RequestOnDemandReviewUseCase } from "../modules/quality/application/use
 import { ListQualityReviewsUseCase } from "../modules/quality/application/use-cases/list-quality-reviews.use-case";
 import { GetQualityReviewUseCase } from "../modules/quality/application/use-cases/get-quality-review.use-case";
 import { GetAgentQualityStatsUseCase } from "../modules/quality/application/use-cases/get-agent-quality-stats.use-case";
+import { GetQualityScoreEvolutionUseCase } from "../modules/quality/application/use-cases/get-quality-score-evolution.use-case";
 import { AddCoachingNoteUseCase } from "../modules/quality/application/use-cases/add-coaching-note.use-case";
 import { MarkReviewReviewedUseCase } from "../modules/quality/application/use-cases/mark-review-reviewed.use-case";
 import { BatchEnqueueQualityReviewsUseCase } from "../modules/quality/application/use-cases/batch-enqueue-quality-reviews.use-case";
@@ -257,6 +258,7 @@ import { ListAnalyticsCasesUseCase } from "../modules/analytics/application/use-
 import { ListAnalyticsCustomersUseCase } from "../modules/analytics/application/use-cases/list-analytics-customers.use-case";
 import { GetAnalyticsExportEstimateUseCase } from "../modules/analytics/application/use-cases/get-analytics-export-estimate.use-case";
 import { ExportAnalyticsExcelUseCase } from "../modules/analytics/application/use-cases/export-analytics-excel.use-case";
+import { GetAgentSessionsUseCase } from "../modules/analytics/application/use-cases/get-agent-sessions.use-case";
 import { createAnalyticsRouter } from "../modules/analytics/presentation/analytics.router";
 
 import { SystemSettingsRepositoryPg } from "../modules/settings/infrastructure/postgres/system-settings.repository.pg";
@@ -566,6 +568,7 @@ export function createContainer(): Container {
   const listQualityReviews = new ListQualityReviewsUseCase({ qualityRepo, agentRepo });
   const getQualityReview = new GetQualityReviewUseCase({ qualityRepo, agentRepo });
   const getAgentQualityStats = new GetAgentQualityStatsUseCase({ qualityRepo, agentRepo });
+  const getQualityScoreEvolution = new GetQualityScoreEvolutionUseCase({ qualityRepo, agentRepo });
   const requestOnDemandReview = new RequestOnDemandReviewUseCase({
     qualityRepo,
     caseRepo,
@@ -893,6 +896,7 @@ export function createContainer(): Container {
     departmentRepo,
     maxCapacityThreshold: env.AUTO_ASSIGN_MAX_ACTIVE_CASES_PER_AGENT,
   });
+  const getAgentSessions = new GetAgentSessionsUseCase({ analyticsRepo, agentRepo });
 
   const inboundBuffer = new InboundBufferService(
     redisClient,
@@ -1524,6 +1528,7 @@ export function createContainer(): Container {
       listReviews: listQualityReviews,
       getReview: getQualityReview,
       getAgentStats: getAgentQualityStats,
+      getScoreEvolution: getQualityScoreEvolution,
       requestOnDemand: requestOnDemandReview,
       addCoachingNote,
       markReviewed: markReviewReviewed,
@@ -1591,6 +1596,7 @@ export function createContainer(): Container {
       listCustomers: listAnalyticsCustomers,
       getExportEstimate: getAnalyticsExportEstimate,
       exportExcel: exportAnalyticsExcel,
+      getAgentSessions,
     }),
   );
   app.use(createTagsRouter({ listTags, createTag, updateTag, deleteTag }));

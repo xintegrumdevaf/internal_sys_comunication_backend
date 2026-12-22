@@ -653,7 +653,15 @@ export async function queryExportEstimate(
       (
         SELECT COUNT(*)::int FROM department d
         WHERE d.active = true AND ($3::uuid[] IS NULL OR d.id = ANY($3::uuid[]))
-      ) AS departments_count
+      ) AS departments_count,
+      (
+        SELECT COUNT(*)::int FROM agent_session s
+        JOIN agent a ON a.id = s.agent_id
+        WHERE s.logged_in_at <= $2
+          AND COALESCE(s.logged_out_at, NOW()) >= $1
+          AND ($3::uuid[] IS NULL OR a.primary_department_id = ANY($3::uuid[]))
+          AND ($4::uuid IS NULL OR a.id = $4::uuid)
+      ) AS sessions_count
     FROM scoped_cases;
   `;
 
@@ -672,6 +680,7 @@ export async function queryExportEstimate(
     uniqueCustomers,
     agentsCount: Number(r.agents_count ?? 0),
     departmentsCount: Number(r.departments_count ?? 0),
+    sessionsCount: Number(r.sessions_count ?? 0),
     maxRowsPerSheet,
     exceedsLimit: totalCases > maxRowsPerSheet || uniqueCustomers > maxRowsPerSheet,
   };

@@ -218,8 +218,59 @@ function createFakeRepo() {
       uniqueCustomers: 88,
       agentsCount: 2,
       departmentsCount: 1,
+      sessionsCount: 1,
       maxRowsPerSheet,
       exceedsLimit: false,
+    })),
+    getAgentSessions: vi.fn(async () => ({
+      summary: {
+        totalSessions: 1,
+        uniqueAgents: 1,
+        connectedNow: 1,
+        autoAssignActiveNow: 1,
+        inactivityClosures: 0,
+        totalDurationSeconds: 3600,
+      },
+      byAgent: [
+        {
+          agentId: "agent-1",
+          agentName: "Carlos Ruiz",
+          agentEmail: "carlos@isp.test",
+          role: "agent" as const,
+          primaryDepartmentId: "dept-1",
+          primaryDepartmentName: "Soporte",
+          sessionsCount: 1,
+          firstLoginAt: "2026-04-01T13:00:00.000Z",
+          lastActivityAt: "2026-04-01T14:00:00.000Z",
+          totalDurationSeconds: 3600,
+          isConnectedNow: true,
+          availabilityStatus: "available" as const,
+          autoAssignEnabledNow: true,
+          autoAssignActivationsCount: 1,
+          inactivityClosuresCount: 0,
+        },
+      ],
+      sessions: [
+        {
+          sessionId: "sess-1",
+          agentId: "agent-1",
+          agentName: "Carlos Ruiz",
+          agentEmail: "carlos@isp.test",
+          role: "agent" as const,
+          primaryDepartmentId: "dept-1",
+          primaryDepartmentName: "Soporte",
+          loggedInAt: "2026-04-01T13:00:00.000Z",
+          lastActivityAt: "2026-04-01T14:00:00.000Z",
+          loggedOutAt: null,
+          durationSeconds: 3600,
+          isConnected: true,
+          availabilityStatus: "available" as const,
+          autoAssignEnabledNow: true,
+          activatedAutoAssignInSession: true,
+          logoutReason: null,
+          closedByInactivity: false,
+        },
+      ],
     })),
   };
 
@@ -574,5 +625,48 @@ describe("Analíticas granulares, alcance por rol y exportación Excel streaming
         sections: ["cases"],
       }),
     ).rejects.toThrow(/rango máximo permitido/);
+  });
+
+  it("exporta hoja Asistencia y Sesiones cuando sections incluye 'sessions'", async () => {
+    const { repo } = createFakeRepo();
+    const agentRepo = new AgentRepositoryFake();
+    const exporter = new ExportAnalyticsExcelUseCase({
+      analyticsRepo: repo,
+      agentRepo,
+      maxCapacityThreshold: 10,
+    });
+
+    const from = new Date("2026-04-01T00:00:00Z");
+    const to = new Date("2026-04-07T23:59:59Z");
+    const prepared = await exporter.prepare({
+      actor: admin,
+      from,
+      to,
+      sections: ["sessions"],
+    });
+
+    const buffer = await collectStreamBuffer((stream) =>
+      exporter.writeToStream({
+        stream,
+        from,
+        to,
+        departmentIds: prepared.departmentIds,
+        areaLabel: prepared.areaLabel,
+        sections: prepared.sections,
+      }),
+    );
+
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(buffer as unknown as ArrayBuffer);
+    const sheet = wb.getWorksheet("Asistencia y Sesiones");
+    expect(sheet).toBeDefined();
+    expect(repo.getAgentSessions).toHaveBeenCalledTimes(1);
+    const rowsText: string[] = [];
+    sheet?.eachRow((row) => {
+      rowsText.push(row.values ? JSON.stringify(row.values) : "");
+    });
+    const joined = rowsText.join("\n");
+    expect(joined).toContain("Carlos Ruiz");
+    expect(joined).toContain("Conectado");
   });
 });

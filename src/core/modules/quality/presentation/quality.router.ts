@@ -11,6 +11,7 @@ import type {
 import type { ListQualityReviewsUseCase } from "../application/use-cases/list-quality-reviews.use-case";
 import type { GetQualityReviewUseCase } from "../application/use-cases/get-quality-review.use-case";
 import type { GetAgentQualityStatsUseCase } from "../application/use-cases/get-agent-quality-stats.use-case";
+import type { GetQualityScoreEvolutionUseCase } from "../application/use-cases/get-quality-score-evolution.use-case";
 import type { RequestOnDemandReviewUseCase } from "../application/use-cases/request-on-demand-review.use-case";
 import type { AddCoachingNoteUseCase } from "../application/use-cases/add-coaching-note.use-case";
 import type { MarkReviewReviewedUseCase } from "../application/use-cases/mark-review-reviewed.use-case";
@@ -21,6 +22,7 @@ export type QualityRouterDeps = {
   listReviews: ListQualityReviewsUseCase;
   getReview: GetQualityReviewUseCase;
   getAgentStats: GetAgentQualityStatsUseCase;
+  getScoreEvolution?: GetQualityScoreEvolutionUseCase;
   requestOnDemand: RequestOnDemandReviewUseCase;
   addCoachingNote: AddCoachingNoteUseCase;
   markReviewed: MarkReviewReviewedUseCase;
@@ -182,6 +184,39 @@ export function createQualityRouter(deps: QualityRouterDeps): Router {
       next(error);
     }
   });
+
+  if (deps.getScoreEvolution) {
+    const getScoreEvolution = deps.getScoreEvolution;
+    router.get("/api/quality/score-evolution", async (req, res, next) => {
+      try {
+        const actor = requireRole(req, ["manager", "admin"]);
+        const from = req.query.from
+          ? new Date(String(req.query.from))
+          : new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+        const to = req.query.to ? new Date(String(req.query.to)) : new Date();
+        const granularity = z
+          .enum(["day", "week", "month"])
+          .optional()
+          .parse(req.query.granularity) ?? "day";
+        const departmentId =
+          typeof req.query.departmentId === "string" ? req.query.departmentId : undefined;
+        const agentId =
+          typeof req.query.agentId === "string" ? req.query.agentId : undefined;
+
+        const data = await getScoreEvolution.execute({
+          actor,
+          from,
+          to,
+          granularity,
+          departmentId,
+          agentId,
+        });
+        res.json({ data });
+      } catch (error) {
+        next(error);
+      }
+    });
+  }
 
   router.get("/api/quality/reviews", async (req, res, next) => {
     try {

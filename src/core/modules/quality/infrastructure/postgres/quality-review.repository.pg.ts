@@ -15,8 +15,11 @@ import type {
   MarkReadyInput,
   QualityReviewDetail,
   QualityReviewRepositoryPort,
+  QualityScoreEvolutionDto,
+  QualityScoreGranularity,
   SaveChunkProgressInput,
 } from "../../application/ports/quality-review.repository.port";
+import { queryQualityScoreEvolution } from "./quality-score-evolution.queries";
 
 type ReviewRow = {
   id: string;
@@ -795,6 +798,16 @@ export class QualityReviewRepositoryPg implements QualityReviewRepositoryPort {
       [status, filters?.agentId ?? null, scoped],
     );
     return Number(rows[0]?.count ?? 0);
+  }
+
+  async getScoreEvolution(input: {
+    from: Date;
+    to: Date;
+    granularity: QualityScoreGranularity;
+    departmentIds?: string[] | null;
+    agentId?: string;
+  }): Promise<QualityScoreEvolutionDto> {
+    return queryQualityScoreEvolution(this.pool, input);
   }
 
   private async listFindings(reviewId: string): Promise<QualityFinding[]> {

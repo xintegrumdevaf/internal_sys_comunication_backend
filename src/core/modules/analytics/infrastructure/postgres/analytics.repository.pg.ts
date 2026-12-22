@@ -1,6 +1,7 @@
 import type { Pool } from "pg";
 import type {
   AgentPerformanceDto,
+  AgentSessionsAnalyticsDto,
   AIEfficiencyDto,
   AnalyticsExportEstimateDto,
   AnalyticsOverviewDto,
@@ -22,6 +23,7 @@ import {
   queryDepartmentsSummary,
   queryExportEstimate,
 } from "./analytics-detail.queries";
+import { queryAgentSessions } from "./analytics-sessions.queries";
 
 export class AnalyticsRepositoryPg implements AnalyticsRepositoryPort {
   constructor(private readonly pool: Pool) {}
@@ -745,5 +747,11 @@ export class AnalyticsRepositoryPg implements AnalyticsRepositoryPort {
     maxRowsPerSheet: number,
   ): Promise<AnalyticsExportEstimateDto> {
     return queryExportEstimate(this.pool, filter, maxRowsPerSheet);
+  }
+
+  async getAgentSessions(
+    filter: AnalyticsFilter & { agentId?: string },
+  ): Promise<AgentSessionsAnalyticsDto> {
+    return queryAgentSessions(this.pool, filter);
   }
 }

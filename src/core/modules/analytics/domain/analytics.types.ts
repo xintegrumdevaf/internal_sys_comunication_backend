@@ -214,13 +214,65 @@ export type PaginatedAnalyticsCustomersDto = {
   pageSize: number;
 };
 
-export type AnalyticsExportSection = "summary" | "agents" | "cases" | "customers";
+export type AnalyticsExportSection = "summary" | "agents" | "cases" | "customers" | "sessions";
 
 export type AnalyticsExportEstimateDto = {
   totalCases: number;
   uniqueCustomers: number;
   agentsCount: number;
   departmentsCount: number;
+  sessionsCount?: number;
   maxRowsPerSheet: number;
   exceedsLimit: boolean;
+};
+
+export type AgentSessionMetricItemDto = {
+  sessionId: string;
+  agentId: string;
+  agentName: string;
+  agentEmail: string;
+  role: "agent" | "manager" | "admin";
+  primaryDepartmentId: string | null;
+  primaryDepartmentName: string | null;
+  loggedInAt: string;
+  lastActivityAt: string;
+  loggedOutAt: string | null;
+  durationSeconds: number;
+  isConnected: boolean;
+  availabilityStatus: "available" | "paused" | "offline";
+  autoAssignEnabledNow: boolean;
+  activatedAutoAssignInSession: boolean;
+  logoutReason: string | null;
+  closedByInactivity: boolean;
+};
+
+export type AgentSessionAgentSummaryDto = {
+  agentId: string;
+  agentName: string;
+  agentEmail: string;
+  role: "agent" | "manager" | "admin";
+  primaryDepartmentId: string | null;
+  primaryDepartmentName: string | null;
+  sessionsCount: number;
+  firstLoginAt: string;
+  lastActivityAt: string;
+  totalDurationSeconds: number;
+  isConnectedNow: boolean;
+  availabilityStatus: "available" | "paused" | "offline";
+  autoAssignEnabledNow: boolean;
+  autoAssignActivationsCount: number;
+  inactivityClosuresCount: number;
+};
+
+export type AgentSessionsAnalyticsDto = {
+  summary: {
+    totalSessions: number;
+    uniqueAgents: number;
+    connectedNow: number;
+    autoAssignActiveNow: number;
+    inactivityClosures: number;
+    totalDurationSeconds: number;
+  };
+  byAgent: AgentSessionAgentSummaryDto[];
+  sessions: AgentSessionMetricItemDto[];
 };
