@@ -114,7 +114,18 @@ export class TelegramGatewayHttp implements TelegramGatewayPort {
     }
 
     if (input.replyMarkup && input.replyMarkup.inline_keyboard.length > 0) {
-      payload.reply_markup = input.replyMarkup;
+      const sanitizedRows = input.replyMarkup.inline_keyboard
+        .map((row) =>
+          row.filter((btn) => {
+            if (!btn.url) return true;
+            return isPublicTelegramButtonUrl(btn.url);
+          }),
+        )
+        .filter((row) => row.length > 0);
+
+      if (sanitizedRows.length > 0) {
+        payload.reply_markup = { inline_keyboard: sanitizedRows };
+      }
     }
 
     const url = `${this.baseUrl}/bot${effectiveToken}/sendMessage`;
@@ -324,6 +335,23 @@ export class TelegramGatewayHttp implements TelegramGatewayPort {
       this.deps.logger.warn({ err }, "error al consultar getUpdates para detección de chats");
       return [];
     }
+  }
+}
+
+/**
+ * Telegram API rechaza botones inline con URLs locales (localhost, 127.0.0.1, etc.)
+ * devolviendo 400 Bad Request. Filtramos esas URLs para que el mensaje igual se envíe.
+ */
+function isPublicTelegramButtonUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return false;
+    }
+    const host = parsed.hostname.toLowerCase();
+    return host !== "localhost" && host !== "127.0.0.1" && host !== "0.0.0.0" && host !== "::1";
+  } catch {
+    return false;
   }
 }
 

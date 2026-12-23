@@ -705,20 +705,34 @@ export class CaseRepositoryPg implements CaseRepositoryPort {
          COALESCE(a.name, 'Sin asignar') AS assigned_agent_name,
          COALESCE(cust.full_name, conv.wa_profile_name, conv.wa_phone) AS customer_name,
          conv.wa_phone AS customer_phone,
-         ROUND(EXTRACT(EPOCH FROM (now() - conv.last_activity_at)) / 60)::int AS wait_minutes
+         ROUND(EXTRACT(EPOCH FROM (now() - COALESCE(last_cust.created_at, conv.last_activity_at))) / 60)::int AS wait_minutes
        FROM "case" c
        JOIN conversation conv ON conv.id = c.conversation_id
        LEFT JOIN agent a ON a.id = c.assigned_agent_id
        LEFT JOIN department d ON d.id = c.department_id
        LEFT JOIN customer cust ON conv.customer_id = cust.id OR (conv.customer_id IS NULL AND conv.wa_phone = cust.wa_phone)
+       LEFT JOIN LATERAL (
+         SELECT m.created_at
+         FROM message m
+         WHERE m.conversation_id = conv.id AND m.author = 'customer'
+         ORDER BY m.created_at DESC
+         LIMIT 1
+       ) last_cust ON true
+       LEFT JOIN LATERAL (
+         SELECT m.created_at
+         FROM message m
+         WHERE m.conversation_id = conv.id AND m.author = 'agent'
+         ORDER BY m.created_at DESC
+         LIMIT 1
+       ) last_agent ON true
        WHERE (c.status = 'HUMAN_ACTIVE' OR (c.status = 'ESCALATED' AND c.assigned_agent_id IS NULL))
          AND conv.status = 'open'
          AND (c.context->'schedulingMetadata'->>'scheduledAt' IS NULL OR (c.context->'schedulingMetadata'->>'scheduledAt')::timestamptz <= now())
          AND (
-           conv.unread_count > 0
-           OR NOT EXISTS (SELECT 1 FROM message m WHERE m.case_id = c.id AND m.author = 'agent')
+           (last_cust.created_at IS NOT NULL AND (last_agent.created_at IS NULL OR last_cust.created_at > last_agent.created_at))
+           OR (last_cust.created_at IS NULL AND last_agent.created_at IS NULL)
          )
-         AND (now() - conv.last_activity_at) >= ($1 * INTERVAL '1 minute')
+         AND (now() - COALESCE(last_cust.created_at, conv.last_activity_at)) >= ($1 * INTERVAL '1 minute')
        ORDER BY (c.assigned_agent_id IS NULL) DESC, wait_minutes DESC
        LIMIT $2`,
       [minWaitMinutes, limit],

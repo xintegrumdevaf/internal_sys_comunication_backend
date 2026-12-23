@@ -430,6 +430,11 @@ Gestión ejecutiva por Telegram Bot API (alertas reactivas de SLA/OLT/cola, puls
 | `GET` | `/analitica` (`/analitica/snapshot`) | público | Snapshot Ejecutivo Web HTML responsivo en vivo (`?format=json` o `Accept: application/json` retorna payload JSON) |
 | `GET` | `/cases/:caseId` (`/case/:caseId`), `/casos`, `/bandeja`, `/settings`, `/configuracion` | público | Redirecciones HTTP `302` amigables hacia la URL pública del frontend (`frontendUrl` / `FRONTEND_URL`) |
 
+Notas operativas del Centinela y Webhook:
+- **Cola sin asignar (`QUEUE`)**: solo alerta sobre escalaciones `PENDING` sin asignar cuyos casos sigan activos (`ESCALATED` o `HUMAN_ACTIVE`), con `assigned_agent_id IS NULL`, conversación `open` y sin agendamiento futuro.
+- **Brechas de SLA humano (`/sla` y alerta `SLA`)**: considera un caso sin atender únicamente cuando el último mensaje del cliente (`author = 'customer'`) en la conversación es posterior al último mensaje de un asesor (`author = 'agent'`) (o cuando no existen mensajes previos), midiendo la espera desde ese último mensaje del cliente en lugar de `last_activity_at` (evitando falsos positivos tras transferencias internas).
+- **Botones URL en Telegram**: `TelegramGatewayHttp` filtra botones inline cuya `url` apunte a hosts locales (`localhost`, `127.0.0.1`, `0.0.0.0`, `::1`) para que `api.telegram.org` no rechace la entrega de `/sla` o alertas cuando `frontendUrl` aún no tenga dominio público.
+
 ---
 
 ## 20. Integración con Zernio & Resolución de Conversaciones de WhatsApp

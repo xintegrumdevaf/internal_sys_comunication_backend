@@ -236,6 +236,11 @@ export class EscalationRepositoryPg implements EscalationRepositoryPort {
        LEFT JOIN department d ON d.id = e.department_id
        LEFT JOIN customer cust ON conv.customer_id = cust.id OR (conv.customer_id IS NULL AND conv.wa_phone = cust.wa_phone)
        WHERE e.status = 'PENDING'
+         AND e.assigned_agent_id IS NULL
+         AND c.status IN ('ESCALATED', 'HUMAN_ACTIVE')
+         AND c.assigned_agent_id IS NULL
+         AND conv.status = 'open'
+         AND (c.context->'schedulingMetadata'->>'scheduledAt' IS NULL OR (c.context->'schedulingMetadata'->>'scheduledAt')::timestamptz <= now())
          AND (now() - e.created_at) >= ($1 * INTERVAL '1 minute')
        ORDER BY wait_minutes DESC
        LIMIT $2`,
