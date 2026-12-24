@@ -315,11 +315,11 @@ const waitingReceipt: WorkflowStateHandler = async ({ context, entities }) => {
 };
 
 const recordPayment: WorkflowStateHandler = async ({
-  caseId,
-  conversationId,
-  correlationId,
+  caseId: _caseId,
+  conversationId: _conversationId,
+  correlationId: _correlationId,
   context,
-  gateway,
+  gateway: _gateway,
   entities,
 }) => {
   let data = requireBillingContext(context);
@@ -330,36 +330,17 @@ const recordPayment: WorkflowStateHandler = async ({
     return { type: "WAITING_USER", nextState: "WAITING_USER_RECEIPT", context: waiting };
   }
 
-  const result = await gateway.executeAction({
-    action: "RECORD_PAYMENT",
-    caseId,
-    conversationId,
-    correlationId,
-    input: {
-      nationalId: data.client?.nationalId ?? null,
-      amount: data.payment!.amount,
-      reference: data.payment!.reference,
-      date: data.payment?.date ?? null,
-    },
-  });
-
-  if (!result.success) {
-    const nextData: BillingBalanceContext = {
-      ...data,
-      payment: { ...data.payment, status: "REJECTED" },
-    };
-    return {
-      type: "ESCALATED",
-      reason: result.error.message,
-      context: withContext(nextData, context),
-    };
-  }
-
+  // Política de Facturación: no auto-registrar pagos ni confirmar registro al cliente;
+  // derivar a Facturación para revisión humana y posterior registro.
   const nextData: BillingBalanceContext = {
     ...data,
-    payment: { ...data.payment, status: "RECORDED" },
+    payment: { ...data.payment, status: "PENDING" },
   };
-  return { type: "COMPLETED", context: withContext(nextData, context) };
+  return {
+    type: "ESCALATED",
+    reason: "PAYMENT_RECEIPT_PENDING_REVIEW",
+    context: withContext(nextData, context),
+  };
 };
 
   const respondPaymentMethods: WorkflowStateHandler = async ({ context, text }) => {

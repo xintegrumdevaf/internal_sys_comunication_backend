@@ -343,6 +343,12 @@ export class CustomerRepositoryPg implements CustomerRepositoryPort {
       whereClauses.push(`NOT EXISTS (SELECT 1 FROM customer_tag ct WHERE ct.customer_id = c.id)`);
     }
 
+    if (filter.hasWhatsapp === true) {
+      whereClauses.push(`(c.wa_phone IS NOT NULL AND btrim(c.wa_phone) <> '')`);
+    } else if (filter.hasWhatsapp === false) {
+      whereClauses.push(`(c.wa_phone IS NULL OR btrim(c.wa_phone) = '')`);
+    }
+
     if (filter.startDate) {
       whereClauses.push(`c.created_at >= $${idx}`);
       params.push(filter.startDate);
@@ -368,6 +374,15 @@ export class CustomerRepositoryPg implements CustomerRepositoryPort {
       return { customers: [], total: 0 };
     }
 
+    const orderBySql =
+      filter.sortBy === "name_asc"
+        ? "LOWER(COALESCE(c.full_name, '')) ASC, c.created_at DESC"
+        : filter.sortBy === "name_desc"
+          ? "LOWER(COALESCE(c.full_name, '')) DESC, c.created_at DESC"
+          : filter.sortBy === "last_message"
+            ? "(SELECT MAX(conv.last_activity_at) FROM conversation conv WHERE conv.customer_id = c.id) DESC NULLS LAST, c.created_at DESC"
+            : "c.created_at DESC";
+
     // 2. Fetch page
     const limit = filter.limit ?? 20;
     const offset = filter.offset ?? 0;
@@ -375,7 +390,7 @@ export class CustomerRepositoryPg implements CustomerRepositoryPort {
     const pageRows = await this.pool.query<CustomerRow>(
       `SELECT c.* FROM customer c
        ${whereSql}
-       ORDER BY c.created_at DESC
+       ORDER BY ${orderBySql}
        LIMIT $${idx++} OFFSET $${idx++}`,
       pageParams,
     );

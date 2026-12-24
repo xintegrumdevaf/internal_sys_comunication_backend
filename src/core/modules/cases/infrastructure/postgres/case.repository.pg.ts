@@ -462,8 +462,14 @@ export class CaseRepositoryPg implements CaseRepositoryPort {
         dept_escalations AS (
           SELECT COUNT(*)::int AS count
           FROM escalation e
+          JOIN "case" c ON c.id = e.case_id
+          JOIN conversation conv ON conv.id = c.conversation_id AND conv.active_case_id = c.id
           WHERE e.status = 'PENDING'
-            AND ($2::uuid IS NULL OR e.department_id = $2::uuid)
+            AND e.assigned_agent_id IS NULL
+            AND c.status = 'ESCALATED'
+            AND c.assigned_agent_id IS NULL
+            AND conv.status = 'open'
+            AND ($2::uuid IS NULL OR c.department_id = $2::uuid)
         )
         SELECT
           COALESCE((SELECT count FROM open_convs), 0)::int AS open_conversations,
@@ -520,17 +526,28 @@ export class CaseRepositoryPg implements CaseRepositoryPort {
         dept_escalations AS (
           SELECT COUNT(*)::int AS count
           FROM escalation e
+          JOIN "case" c ON c.id = e.case_id
+          JOIN conversation conv ON conv.id = c.conversation_id AND conv.active_case_id = c.id
           WHERE e.status = 'PENDING'
+            AND e.assigned_agent_id IS NULL
+            AND c.status = 'ESCALATED'
+            AND c.assigned_agent_id IS NULL
+            AND conv.status = 'open'
             AND (
-              ($2::uuid[] IS NOT NULL AND e.department_id IN (SELECT dept_id FROM dept_scope))
-              OR e.department_id IS NULL
+              ($2::uuid[] IS NOT NULL AND c.department_id IN (SELECT dept_id FROM dept_scope))
+              OR c.department_id IS NULL
             )
         ),
         agent_loads AS (
           SELECT a.id AS agent_id, a.name AS agent_name,
                  COUNT(c.id)::int AS active_cases
           FROM agent a
-          LEFT JOIN "case" c ON c.assigned_agent_id = a.id AND c.status IN ('ESCALATED', 'HUMAN_ACTIVE')
+          LEFT JOIN "case" c ON c.assigned_agent_id = a.id
+            AND c.status IN ('ESCALATED', 'HUMAN_ACTIVE')
+            AND EXISTS (
+              SELECT 1 FROM conversation conv
+              WHERE conv.active_case_id = c.id AND conv.status = 'open'
+            )
           WHERE a.active = true
             AND (
               $2::uuid[] IS NULL
@@ -549,7 +566,12 @@ export class CaseRepositoryPg implements CaseRepositoryPort {
                  COUNT(c.id) FILTER (WHERE c.assigned_agent_id IS NULL)::int AS queue_cases,
                  COUNT(c.id) FILTER (WHERE c.assigned_agent_id IS NOT NULL)::int AS handled_cases
           FROM department d
-          LEFT JOIN "case" c ON c.department_id = d.id AND c.status IN ('ESCALATED', 'HUMAN_ACTIVE', 'ACTIVE', 'WAITING_USER')
+          LEFT JOIN "case" c ON c.department_id = d.id
+            AND c.status IN ('ESCALATED', 'HUMAN_ACTIVE', 'ACTIVE', 'WAITING_USER')
+            AND EXISTS (
+              SELECT 1 FROM conversation conv
+              WHERE conv.active_case_id = c.id AND conv.status = 'open'
+            )
           WHERE d.active = true
             AND ($2::uuid[] IS NULL OR d.id IN (SELECT dept_id FROM dept_scope))
           GROUP BY d.id, d.name
@@ -620,13 +642,21 @@ export class CaseRepositoryPg implements CaseRepositoryPort {
       all_escalations AS (
         SELECT COUNT(*)::int AS count
         FROM escalation e
+        JOIN "case" c ON c.id = e.case_id
+        JOIN conversation conv ON conv.id = c.conversation_id AND conv.active_case_id = c.id
         WHERE e.status = 'PENDING'
+          AND e.assigned_agent_id IS NULL
+          AND c.status = 'ESCALATED'
+          AND c.assigned_agent_id IS NULL
+          AND conv.status = 'open'
       ),
       all_unassigned_convs AS (
         SELECT COUNT(conv.id)::int AS count
         FROM conversation conv
         JOIN "case" c ON c.id = conv.active_case_id
-        WHERE conv.status = 'open' AND c.assigned_agent_id IS NULL
+        WHERE conv.status = 'open'
+          AND c.status = 'ESCALATED'
+          AND c.assigned_agent_id IS NULL
       ),
       dept_breakdown AS (
         SELECT d.id AS department_id, d.name AS department_name,

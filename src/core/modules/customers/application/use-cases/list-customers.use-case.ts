@@ -1,5 +1,9 @@
 import type { CustomerWithDetails } from "../../domain/customer.entity";
-import type { CustomerRepositoryPort, ListCustomersFilter } from "../ports/customer.repository.port";
+import type {
+  CustomerRepositoryPort,
+  CustomerSortBy,
+  ListCustomersFilter,
+} from "../ports/customer.repository.port";
 
 export type ListCustomersResult = {
   data: CustomerWithDetails[];
@@ -15,6 +19,8 @@ export type ListCustomersParams = {
   search?: string;
   tagId?: string;
   hasTags?: boolean;
+  hasWhatsapp?: boolean;
+  sortBy?: CustomerSortBy;
   startDate?: string;
   endDate?: string;
   page?: number;
@@ -33,6 +39,8 @@ export class ListCustomersUseCase {
       search: params.search?.trim() || undefined,
       tagId: params.tagId?.trim() || undefined,
       hasTags: params.hasTags,
+      hasWhatsapp: params.hasWhatsapp,
+      sortBy: params.sortBy,
       startDate: params.startDate ? new Date(params.startDate) : undefined,
       endDate: params.endDate ? new Date(params.endDate) : undefined,
       limit,

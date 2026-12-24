@@ -272,22 +272,21 @@ function resolveCompleted(
   const offer = (contextData.offer ?? {}) as Record<string, unknown>;
   const flat = flattenContext(contextData);
 
-  if (payment.status === "RECORDED") {
+  if (payment.status === "RECORDED" || payment.status === "PENDING") {
     const amount = formatDebtAmount(payment.amount) ?? "";
     return {
       templateHint:
-        templates.COMPLETED ??
-        "Registramos tu pago de {{debt}} con referencia {{reference}}. Gracias.",
+        "Recibimos tu información de pago. Un asesor de nuestro equipo de Facturación la revisará para proceder con el registro del pago.",
       resultVars: {
         ...flat,
         debt: amount,
         reference: payment.reference ?? "",
         paymentMessage: amount
-          ? `Registramos tu pago de $${amount} (ref. ${String(payment.reference ?? "")}).`
-          : "Registramos tu pago.",
+          ? `Revisaremos tu información de pago de $${amount} (ref. ${String(payment.reference ?? "")}) para proceder con el registro.`
+          : "Revisaremos tu información de pago para proceder con el registro.",
       },
       action: "RECORD_PAYMENT",
-      status: "COMPLETED",
+      status: "ESCALATED",
     };
   }
 

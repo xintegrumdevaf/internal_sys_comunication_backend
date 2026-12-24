@@ -1070,6 +1070,7 @@ export function createContainer(): Container {
     messageTemplateRepo,
     conversationRepo,
     messageRepo,
+    customerRepo,
   );
   const campaignWorker = new CampaignWorkerService(redisClient, processCampaignBatch, campaignsLogger);
   campaignWorker.startWorker();

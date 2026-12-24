@@ -58,6 +58,20 @@ export function createCustomersRouter(deps: CustomersRouterDeps): Router {
       const tagId = typeof req.query.tagId === "string" ? req.query.tagId : undefined;
       const hasTags =
         req.query.hasTags === "true" ? true : req.query.hasTags === "false" ? false : undefined;
+      const hasWhatsapp =
+        req.query.hasWhatsapp === "true"
+          ? true
+          : req.query.hasWhatsapp === "false"
+            ? false
+            : undefined;
+      const rawSortBy = typeof req.query.sortBy === "string" ? req.query.sortBy : undefined;
+      const sortBy =
+        rawSortBy === "recent" ||
+        rawSortBy === "name_asc" ||
+        rawSortBy === "name_desc" ||
+        rawSortBy === "last_message"
+          ? rawSortBy
+          : undefined;
       const startDate = typeof req.query.startDate === "string" ? req.query.startDate : undefined;
       const endDate = typeof req.query.endDate === "string" ? req.query.endDate : undefined;
       const page = req.query.page ? parseInt(String(req.query.page), 10) : undefined;
@@ -67,6 +81,8 @@ export function createCustomersRouter(deps: CustomersRouterDeps): Router {
         search,
         tagId,
         hasTags,
+        hasWhatsapp,
+        sortBy,
         startDate,
         endDate,
         page,

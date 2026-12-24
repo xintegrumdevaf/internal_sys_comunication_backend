@@ -7,6 +7,7 @@ import type { CampaignRecipientRepositoryPort } from "../ports/campaign-recipien
 import type { CampaignRepositoryPort } from "../ports/campaign.repository.port";
 import type { ConversationRepositoryPort } from "../../../conversations/application/ports/conversation.repository.port";
 import type { MessageRepositoryPort } from "../../../conversations/application/ports/message.repository.port";
+import type { CustomerRepositoryPort } from "../../../customers/application/ports/customer.repository.port";
 import type { ConversationStatus } from "../../../conversations/domain/conversation.entity";
 import { translateDeliveryError } from "../../../conversations/domain/meta-delivery-error";
 
@@ -75,6 +76,7 @@ export class ProcessCampaignBatchUseCase {
     private readonly messageTemplateRepo?: MessageTemplateRepositoryPort,
     private readonly conversationRepo?: ConversationRepositoryPort,
     private readonly messageRepo?: MessageRepositoryPort,
+    private readonly customerRepo?: CustomerRepositoryPort,
   ) {}
 
   async execute(campaignId: string, batchSize = 10): Promise<ProcessBatchResult> {
@@ -185,11 +187,30 @@ export class ProcessCampaignBatchUseCase {
         );
 
         if (this.conversationRepo) {
-          try {
-            const conv = await this.conversationRepo.findOrCreateByWaPhone(recipient.phone);
+          const syncHistory = async () => {
+            if (this.customerRepo) {
+              let customer = await this.customerRepo.findByWaPhone(recipient.phone);
+              if (!customer) {
+                try {
+                  const created = await this.customerRepo.create({
+                    waPhone: recipient.phone,
+                    fullName: recipient.name?.trim() || recipient.phone,
+                  });
+                  customer = created;
+                } catch {
+                  // Posible carrera concurrente: reintentar lectura por waPhone
+                  customer = await this.customerRepo.findByWaPhone(recipient.phone);
+                }
+              }
+              if (customer) {
+                await this.customerRepo.linkConversationByPhone(customer.id, recipient.phone);
+              }
+            }
+
+            const conv = await this.conversationRepo!.findOrCreateByWaPhone(recipient.phone);
 
             if (recipient.name && !conv.waProfileName) {
-              await this.conversationRepo.setWaProfileName(conv.id, recipient.name);
+              await this.conversationRepo!.setWaProfileName(conv.id, recipient.name);
             }
 
             if (this.messageRepo) {
@@ -216,20 +237,28 @@ export class ProcessCampaignBatchUseCase {
             const hasActiveCase = Boolean(conv.activeCaseId);
 
             if (routing?.forceChatUpdate) {
-              await this.conversationRepo.setStatus(conv.id, targetStatus);
+              await this.conversationRepo!.setStatus(conv.id, targetStatus);
             } else if (!hasActiveCase) {
-              await this.conversationRepo.setStatus(conv.id, targetStatus);
+              await this.conversationRepo!.setStatus(conv.id, targetStatus);
             } else {
               this.logger.info(
                 { conversationId: conv.id, activeCaseId: conv.activeCaseId, phone: recipient.phone, campaignId },
                 "Mensaje de campaña enviado a contacto con caso activo: se preserva la atención y estado actual",
               );
             }
-          } catch (convErr) {
-            this.logger.warn(
-              { err: convErr, phone: recipient.phone, campaignId },
-              "No se pudo sincronizar la conversación para el destinatario de la campaña",
-            );
+          };
+
+          try {
+            await syncHistory();
+          } catch (firstErr) {
+            try {
+              await syncHistory();
+            } catch (convErr) {
+              this.logger.warn(
+                { err: convErr, firstErr, phone: recipient.phone, campaignId },
+                "No se pudo sincronizar contacto/conversación tras reintento para el destinatario de la campaña",
+              );
+            }
           }
         }
       } catch (err: unknown) {

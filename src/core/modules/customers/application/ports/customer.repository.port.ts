@@ -41,10 +41,14 @@ export type UpdateCustomerInput = {
   tagIds?: string[];
 };
 
+export type CustomerSortBy = "recent" | "name_asc" | "name_desc" | "last_message";
+
 export type ListCustomersFilter = {
   search?: string;
   tagId?: string;
   hasTags?: boolean;
+  hasWhatsapp?: boolean;
+  sortBy?: CustomerSortBy;
   startDate?: Date;
   endDate?: Date;
   limit?: number;

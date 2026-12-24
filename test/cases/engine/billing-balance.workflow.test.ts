@@ -114,7 +114,7 @@ describe("billingBalanceWorkflow (Etapa 8)", () => {
     expect(step3.type).toBe("COMPLETED");
   });
 
-  it("record_payment con amount+reference llama RECORD_PAYMENT sin WAITING_RECEIPT", async () => {
+  it("record_payment con amount+reference escala a Facturación sin auto-registrar RECORD_PAYMENT", async () => {
     const engine = new WorkflowEngine([billingBalanceWorkflow]);
     const gateway = new N8nGatewayFake({
       VALIDATE_CLIENT: () => ({
@@ -153,10 +153,10 @@ describe("billingBalanceWorkflow (Etapa 8)", () => {
       "BILLING_BALANCE",
       baseInput("RECORD_PAYMENT", outcome.context, gateway),
     );
-    expect(outcome.type).toBe("COMPLETED");
-    expect(gateway.actionsCalledFor("RECORD_PAYMENT")).toBe(1);
+    expect(outcome).toMatchObject({ type: "ESCALATED", reason: "PAYMENT_RECEIPT_PENDING_REVIEW" });
+    expect(gateway.actionsCalledFor("RECORD_PAYMENT")).toBe(0);
     if (outcome.context.workflowType !== "BILLING_BALANCE") throw new Error("unreachable");
-    expect(outcome.context.data.payment?.status).toBe("RECORDED");
+    expect(outcome.context.data.payment?.status).toBe("PENDING");
   });
 
   it("record_payment sin datos pide WAITING_USER_RECEIPT", async () => {
