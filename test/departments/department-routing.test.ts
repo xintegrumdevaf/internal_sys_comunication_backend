@@ -1,6 +1,9 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import { DepartmentRepositoryFake } from "../support/fakes";
-import { DepartmentRoutingService } from "../../src/core/modules/departments/application/services/department-routing.service";
+import {
+  DepartmentRoutingService,
+  tokenizeRoutingText,
+} from "../../src/core/modules/departments/application/services/department-routing.service";
 import { DepartmentResolverService } from "../../src/core/modules/cases/application/services/department-resolver.service";
 import { CaseArbitrationService } from "../../src/core/modules/cases/application/services/case-arbitration.service";
 import { CreateDepartmentUseCase } from "../../src/core/modules/departments/application/use-cases/create-department.use-case";
@@ -598,6 +601,39 @@ describe("Enrutamiento dinámico de departamentos y casos (Configuración desde 
       });
       expect(salesMatch?.departmentId).toBe(salesDeptId);
       expect(salesMatch?.intentKey).toBe("sales.aceptacion_contrato_nuevo");
+    });
+
+    it("ignora frases temporales de seguimiento ('Desde hace 4 horas') y enruta a Soporte Técnico según el contexto del cliente", async () => {
+      expect(tokenizeRoutingText("Desde hace 4 horas")).toEqual([]);
+
+      const billingDept = departmentRepo.seed({
+        slug: "billing",
+        name: "Facturación",
+        description: "Cobros, saldos y pagos",
+      });
+
+      await departmentRepo.createRouting({
+        departmentId: billingDept.id,
+        intentKey: "billing.general_support",
+        label: "Consultas de facturación",
+        description: "consultas sobre pagos, saldo pendiente o facturas del servicio",
+        handlingMode: "human_direct",
+        workflowType: "BILLING_BALANCE",
+        active: true,
+      });
+
+      await routingService.invalidateCache();
+
+      // Sin contaminar recentContextText con mensajes del bot ni heredar preferredDepartmentId cerrado
+      const matched = await routingService.resolveBestRoutingForContext({
+        messageText: "Desde hace 4 horas",
+        recentContextText: "Estoy sin servicio de Internet",
+        preferredDepartmentId: null,
+        preferredWorkflowType: null,
+      });
+
+      expect(matched?.departmentId).toBe(supportDeptId);
+      expect(matched?.intentKey).toBe("support.internet");
     });
   });
 });

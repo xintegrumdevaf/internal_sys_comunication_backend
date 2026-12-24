@@ -24,6 +24,26 @@ describe("composeReply — monto de deuda (06_AI_PROMPTS.md §4)", () => {
     expect(resolved.templateHint).toContain("{{debt}}");
   });
 
+  it("resolveReplyTemplate ESCALATED con SUPPORT_DEBT_ESCALATED usa RESPOND_DEBT e incluye debt formateado", () => {
+    const context: CaseContext = {
+      workflowType: "SUPPORT_INTERNET",
+      data: {
+        balance: { hasDebt: true, amount: 12.71 },
+      },
+    };
+    const resolved = resolveReplyTemplate({
+      definition: supportInternetWorkflow,
+      outcome: { type: "ESCALATED", reason: "SUPPORT_DEBT_ESCALATED", context },
+      context,
+    });
+
+    expect(resolved.status).toBe("ESCALATED");
+    expect(resolved.action).toBe("RESPOND_DEBT");
+    expect(resolved.resultVars.debt).toBe("12.71");
+    expect(resolved.templateHint).toContain("Soporte Técnico");
+    expect(resolved.templateHint).toContain("{{debt}}");
+  });
+
   it("stepOutcome.result.debt=45.50 → el mensaje final contiene el monto (no frase generica)", async () => {
     const fake = new FakeAIProvider();
     // Simula LLM que omite el monto (bug observado en prueba manual).

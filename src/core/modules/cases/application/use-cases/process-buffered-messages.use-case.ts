@@ -573,7 +573,7 @@ export class ProcessBufferedMessagesUseCase {
 
       if (shouldConsultCatalogByContext && this.deps.departmentResolver) {
         const recentContextText = [
-          ...recentMessages.map((m) => m.body),
+          ...recentMessages.filter((m) => m.author === "customer").map((m) => m.body),
           ...messages.map((m) => `${m.filename ?? ""} ${m.caption ?? ""}`.trim()),
         ]
           .filter(Boolean)
@@ -582,10 +582,8 @@ export class ProcessBufferedMessagesUseCase {
         contextCatalogRouting = await this.deps.departmentResolver.resolveBestRoutingForContext({
           messageText: text,
           recentContextText,
-          preferredDepartmentId:
-            activeAggregate?.case.departmentId ?? lastCompletedCase?.departmentId ?? null,
-          preferredWorkflowType:
-            activeAggregate?.case.workflowType ?? lastCompletedCase?.workflowType ?? null,
+          preferredDepartmentId: activeAggregate?.case.departmentId ?? null,
+          preferredWorkflowType: activeAggregate?.case.workflowType ?? null,
         });
       }
 

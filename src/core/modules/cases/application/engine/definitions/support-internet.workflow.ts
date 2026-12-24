@@ -510,7 +510,11 @@ const checkBalance: WorkflowStateHandler = async ({ caseId, conversationId, corr
 };
 
 const respondDebt: WorkflowStateHandler = async ({ context }) => {
-  return { type: "COMPLETED", context };
+  return {
+    type: "ESCALATED",
+    reason: "SUPPORT_DEBT_ESCALATED",
+    context,
+  };
 };
 
 /**
@@ -775,7 +779,7 @@ export const supportInternetWorkflow: WorkflowDefinition = {
     WAITING_USER_PAYMENT:
       "Detectamos un saldo pendiente de {{debt}} en tu cuenta. Cuando regularices el pago podemos continuar con el soporte técnico.",
     RESPOND_DEBT:
-      "Detectamos un saldo pendiente de {{debt}} en tu cuenta. Cuando regularices el pago podemos continuar con el soporte técnico.",
+      "Detectamos un saldo pendiente de ${{debt}} en tu cuenta. Te comunico con un asesor de Soporte Técnico para revisar tu servicio y ayudarte con tu caso.",
     COMPLETED:
       "Listo: revisamos tu conexión. {{diagnostic}} Si el problema continúa, escríbenos de nuevo.",
     ESCALATED:

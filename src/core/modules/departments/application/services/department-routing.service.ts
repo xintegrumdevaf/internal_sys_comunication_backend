@@ -19,6 +19,9 @@ const ROUTING_STOPWORDS = new Set([
   "quiere", "estoy", "necesito", "solo", "sobre", "desde", "hasta", "porque", "aunque",
   "entre", "hacia", "quien", "cual", "unos", "unas", "ellos", "ellas", "usted", "ustedes",
   "archivo", "adjunto", "documento", "enviado", "recibido",
+  "hace", "hora", "horas", "minuto", "minutos", "segundo", "segundos", "dia", "ayer",
+  "hoy", "tarde", "noche", "manana", "semana", "semanas", "mes", "meses", "luego",
+  "ahorita", "despues", "antes", "todavia", "aun", "siempre", "nunca",
 ]);
 
 function normalizeRoutingText(value: string): string {

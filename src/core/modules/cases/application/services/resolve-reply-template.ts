@@ -200,6 +200,24 @@ export function resolveReplyTemplate(input: {
         action: "RESPOND_DEBT_WITH_OPTIONS",
         status: "ESCALATED",
       };
+    } else if (outcome.reason === "SUPPORT_DEBT_ESCALATED") {
+      const balance = (contextData.balance ?? {}) as Record<string, unknown>;
+      const debtFormatted = formatDebtAmount(balance.amount) ?? formatDebtAmount(balance.debt);
+      hint = debtFormatted
+        ? (templates.RESPOND_DEBT ??
+          "Detectamos un saldo pendiente de ${{debt}} en tu cuenta. Te comunico con un asesor de Soporte Técnico para revisar tu servicio y ayudarte con tu caso.")
+        : "Detectamos un saldo pendiente en tu cuenta. Te comunico con un asesor de Soporte Técnico para revisar tu servicio y ayudarte con tu caso.";
+      return {
+        templateHint: hint,
+        resultVars: {
+          ...flattenContext(contextData),
+          hasDebt: true,
+          debt: debtFormatted ?? "",
+          amount: balance.amount ?? balance.debt,
+        },
+        action: "RESPOND_DEBT",
+        status: "ESCALATED",
+      };
     } else if (contextData.allContractsInactive) {
       hint = `Identificamos tu número de cédula, pero tus contratos anteriores figuran como retirados o anulados y actualmente no registras un servicio de internet activo. Te comunicamos con un asesor para asistirte.`;
     }

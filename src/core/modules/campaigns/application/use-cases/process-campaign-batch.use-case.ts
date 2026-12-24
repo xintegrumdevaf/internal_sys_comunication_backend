@@ -200,7 +200,7 @@ export class ProcessCampaignBatchUseCase {
                 externalId: result.externalId,
                 status: "sent",
                 caseId: conv.activeCaseId ?? undefined,
-                caption: campaign.templateName ? `template:${campaign.templateName}` : undefined,
+                caption: campaign.templateName ? `template:${campaign.templateName}` : "template:campaign",
               });
             }
 

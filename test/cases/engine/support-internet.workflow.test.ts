@@ -264,7 +264,7 @@ describe("supportInternetWorkflow (docs/spec/02_STATE_MACHINE.md §3 + §13)", (
     expect(step2).toMatchObject({ type: "CONTINUE", nextState: "RESPOND_DEBT" });
   });
 
-  it("cliente con deuda: CHECK_BALANCE -> RESPOND_DEBT -> COMPLETED", async () => {
+  it("cliente con deuda: CHECK_BALANCE -> RESPOND_DEBT -> ESCALATED (Soporte Técnico)", async () => {
     const engine = new WorkflowEngine([supportInternetWorkflow]);
     const gateway = new N8nGatewayFake({
       CHECK_BALANCE: () => ({ success: true, result: { hasDebt: true, debt: 25 } }),
@@ -275,7 +275,7 @@ describe("supportInternetWorkflow (docs/spec/02_STATE_MACHINE.md §3 + §13)", (
     if (step1.type !== "CONTINUE") throw new Error("unreachable");
 
     const step2 = await engine.step("SUPPORT_INTERNET", baseInput("RESPOND_DEBT", step1.context, gateway));
-    expect(step2.type).toBe("COMPLETED");
+    expect(step2).toMatchObject({ type: "ESCALATED", reason: "SUPPORT_DEBT_ESCALATED" });
   });
 
   it("DIAGNOSTIC pide info -> WAITING_USER_DIAGNOSTIC, y al continuar llama CONTINUE_DIAGNOSTIC (nunca VALIDATE_CLIENT/CHECK_BALANCE)", async () => {

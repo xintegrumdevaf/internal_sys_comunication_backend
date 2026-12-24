@@ -46,7 +46,7 @@ stateDiagram-v2
     WAITING_USER_CLIENT --> VALIDATE_CLIENT: usuario responde
 
     CHECK_BALANCE --> RESPOND_DEBT: tiene deuda
-    RESPOND_DEBT --> [*]: COMPLETED
+    RESPOND_DEBT --> [*]: ESCALATED (Soporte Técnico, SUPPORT_DEBT_ESCALATED)
 
     CHECK_BALANCE --> DIAGNOSTIC: sin deuda
     DIAGNOSTIC --> WAITING_USER_DIAGNOSTIC: necesita info del usuario
