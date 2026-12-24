@@ -195,3 +195,27 @@ Tests mínimos (Etapa 10 / `05_BUILD_PLAN.md`):
 - Manager de depto A no lista reviews de depto B; admin sí.
 - On-demand con review `pending` existente no duplica job.
 - Coaching note auditable.
+
+## 13. Copiloto de Investigación de Calidad (Fase 1)
+
+Asistente conversacional para supervisores y administradores dentro del módulo de Calidad, orientado a detectar tópicos repetitivos, anomalías en campañas (ej. mensajes masivos de corte con fecha errónea) y recurrencias de insatisfacción en conversaciones reales.
+
+### 13.1 Modelo de datos
+
+- `quality_copilot_session`:
+  - `id` (UUID PK), `agent_id` (UUID FK -> `agent.id`), `title` (TEXT), `created_at`, `updated_at`.
+- `quality_copilot_message`:
+  - `id` (UUID PK), `session_id` (UUID FK -> `quality_copilot_session.id` ON DELETE CASCADE), `role` (`'user' | 'assistant'`), `content` (TEXT), `findings_json` (JSONB nullable: `{ conversationId, customerName, waPhone, departmentName, evidence, reason }[]`), `created_at`.
+
+### 13.2 Contrato API (`/api/quality/copilot/*`)
+
+- `GET /api/quality/copilot/sessions`: lista las sesiones de investigación del usuario autenticado (`manager` / `admin`).
+- `GET /api/quality/copilot/sessions/:id`: devuelve los mensajes y hallazgos (`findings`) de la sesión.
+- `POST /api/quality/copilot/query`:
+  - Body: `{ sessionId?: string, question: string, from?: string, to?: string, departmentId?: string }`.
+  - Flujo:
+    1. La API extrae términos clave y filtros temporales/de área (el LLM nunca ejecuta SQL).
+    2. Consulta en PostgreSQL los top 20 candidatos (`conversation` + `message` + `customer` + `department`).
+    3. Envía los candidatos al LLM para verificar cuáles cumplen la consulta y extraer evidencia puntual.
+    4. Persiste la pregunta y la respuesta con `findings` en `quality_copilot_message` y retorna `{ sessionId, answer, findings }`.
+  - Cada hallazgo incluye `conversationId` para abrir directamente `/bandeja?conversationId=<id>`.

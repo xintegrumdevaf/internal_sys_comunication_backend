@@ -17,6 +17,8 @@ import type { AddCoachingNoteUseCase } from "../application/use-cases/add-coachi
 import type { MarkReviewReviewedUseCase } from "../application/use-cases/mark-review-reviewed.use-case";
 import type { Agent } from "../../departments/domain/agent.entity";
 import type { BatchEnqueueQualityReviewsUseCase } from "../application/use-cases/batch-enqueue-quality-reviews.use-case";
+import type { QualityCopilotRepositoryPort } from "../application/ports/quality-copilot.repository.port";
+import type { QueryQualityCopilotUseCase } from "../application/use-cases/query-quality-copilot.use-case";
 
 export type QualityRouterDeps = {
   listReviews: ListQualityReviewsUseCase;
@@ -27,6 +29,8 @@ export type QualityRouterDeps = {
   addCoachingNote: AddCoachingNoteUseCase;
   markReviewed: MarkReviewReviewedUseCase;
   batchEnqueue: BatchEnqueueQualityReviewsUseCase;
+  copilotRepo?: QualityCopilotRepositoryPort;
+  queryCopilot?: QueryQualityCopilotUseCase;
   getPendingCount: (input: {
     actor: Agent;
     agentId?: string;
@@ -373,6 +377,105 @@ export function createQualityRouter(deps: QualityRouterDeps): Router {
       res.json({ data: serializeReviewBase(review) });
     } catch (error) {
       next(error);
+    }
+  });
+
+  // Copiloto de Investigación de Calidad (Fase 1)
+  router.get("/api/quality/copilot/sessions", async (req, res, next) => {
+    try {
+      const actor = requireRole(req, ["manager", "admin"]);
+      const sessions = deps.copilotRepo
+        ? await deps.copilotRepo.listSessions(actor.id)
+        : [];
+      res.json({ data: sessions });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.get("/api/quality/copilot/sessions/:id", async (req, res, next) => {
+    try {
+      const actor = requireRole(req, ["manager", "admin"]);
+      if (!deps.copilotRepo) {
+        res.status(404).json({ error: "Copiloto no configurado" });
+        return;
+      }
+      const session = await deps.copilotRepo.findSessionById(req.params.id!, actor.id);
+      if (!session) {
+        res.status(404).json({ error: "Sesión no encontrada" });
+        return;
+      }
+      const messages = await deps.copilotRepo.listMessages(session.id);
+      res.json({ data: { session, messages } });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  const copilotQuerySchema = z.object({
+    sessionId: z.string().uuid().optional(),
+    question: z.string().trim().min(2).max(1000),
+    from: z.string().optional(),
+    to: z.string().optional(),
+    departmentId: z.string().uuid().optional(),
+  });
+
+  router.post("/api/quality/copilot/query", async (req, res, next) => {
+    try {
+      const actor = requireRole(req, ["manager", "admin"]);
+      if (!deps.queryCopilot) {
+        res.status(503).json({ error: "Copiloto de calidad no disponible" });
+        return;
+      }
+      const body = copilotQuerySchema.parse(req.body);
+      const result = await deps.queryCopilot.execute({
+        agentId: actor.id,
+        sessionId: body.sessionId,
+        question: body.question,
+        from: body.from,
+        to: body.to,
+        departmentId: body.departmentId,
+      });
+      res.json({ data: result });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.post("/api/quality/copilot/query/stream", async (req, res) => {
+    try {
+      const actor = requireRole(req, ["manager", "admin"]);
+      if (!deps.queryCopilot) {
+        res.status(503).json({ error: "Copiloto de calidad no disponible" });
+        return;
+      }
+      const body = copilotQuerySchema.parse(req.body);
+      res.setHeader("Content-Type", "text/event-stream");
+      res.setHeader("Cache-Control", "no-cache");
+      res.setHeader("Connection", "keep-alive");
+      res.flushHeaders?.();
+
+      const sendEvent = (event: string, data: unknown) => {
+        res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+      };
+
+      const result = await deps.queryCopilot.execute(
+        {
+          agentId: actor.id,
+          sessionId: body.sessionId,
+          question: body.question,
+          from: body.from,
+          to: body.to,
+          departmentId: body.departmentId,
+        },
+        (step) => sendEvent("progress", { step }),
+      );
+      sendEvent("result", { data: result });
+      res.end();
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : "Error inesperado";
+      res.write(`event: error\ndata: ${JSON.stringify({ error: msg })}\n\n`);
+      res.end();
     }
   });
 

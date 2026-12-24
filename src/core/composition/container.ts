@@ -221,6 +221,8 @@ import { MarkReviewReviewedUseCase } from "../modules/quality/application/use-ca
 import { BatchEnqueueQualityReviewsUseCase } from "../modules/quality/application/use-cases/batch-enqueue-quality-reviews.use-case";
 import { resolveQualityDepartmentScope } from "../modules/quality/application/quality-auth";
 import { createQualityRouter } from "../modules/quality/presentation/quality.router";
+import { QualityCopilotRepositoryPg } from "../modules/quality/infrastructure/postgres/quality-copilot.repository.pg";
+import { QueryQualityCopilotUseCase } from "../modules/quality/application/use-cases/query-quality-copilot.use-case";
 
 import { PostgresInternalThreadRepository } from "../modules/internal_chat/infrastructure/postgres/postgres-internal-thread.repository";
 import { PostgresInternalMessageRepository } from "../modules/internal_chat/infrastructure/postgres/postgres-internal-message.repository";
@@ -1524,6 +1526,9 @@ export function createContainer(): Container {
       agentRepo,
     }),
   );
+  const qualityCopilotRepo = new QualityCopilotRepositoryPg(pgPool);
+  const queryQualityCopilot = new QueryQualityCopilotUseCase(qualityCopilotRepo, ollamaProvider);
+
   app.use(
     createQualityRouter({
       listReviews: listQualityReviews,
@@ -1534,6 +1539,8 @@ export function createContainer(): Container {
       addCoachingNote,
       markReviewed: markReviewReviewed,
       batchEnqueue: batchEnqueueQualityReviews,
+      copilotRepo: qualityCopilotRepo,
+      queryCopilot: queryQualityCopilot,
       getPendingCount: async ({ actor, agentId, departmentId }) => {
         const departmentIds = await resolveQualityDepartmentScope(
           actor,

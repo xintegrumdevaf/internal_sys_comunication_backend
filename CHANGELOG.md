@@ -5,6 +5,10 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Added & Changed
+- **Copiloto IA Operativo con schema `ia.*` de solo lectura, Tool-Calling y streaming SSE (`0058_quality_copilot.sql`, `0059_copilot_ia_schema.sql`, `copilot-sql-validator.ts`, `copilot-catalog.ts`, `quality-copilot.repository.pg.ts`, `query-quality-copilot.use-case.ts`, `quality.router.ts`, `docs/spec/07_QUALITY_SUPERVISION.md`)**:
+  - Creadas tablas `quality_copilot_session` / `quality_copilot_message` (`0058`) y schema `ia` con vistas de solo lectura y rol `copiloto` (`0059`, `READ ONLY`, `statement_timeout = 10s`).
+  - Implementado validador SQL (`validateCopilotSql`) que restringe a una única sentencia `SELECT` sobre `ia.*` y catálogo + manual operativo (`copilot-catalog.ts`).
+  - Implementado bucle agéntico con herramientas (`consultar_sql`, `leer_conversacion`, `buscar_manual`), freno anti-bucle SQL (máx. 2 reintentos) y streaming SSE en tiempo real (`POST /api/quality/copilot/query/stream`, `GET /api/quality/copilot/sessions`).
 - **Revisión humana de pagos en `BILLING_BALANCE`, métricas exactas de cola en dashboards y registro automático de contactos en campañas (`billing-balance.workflow.ts`, `resolve-reply-template.ts`, `case.repository.pg.ts`, `process-campaign-batch.use-case.ts`, `customers.router.ts`, `customer.repository.pg.ts`)**:
   - *Pagos (`billing-balance.workflow.ts`, `resolve-reply-template.ts`)*: `RECORD_PAYMENT` ya no auto-registra ni confirma el pago al cliente; mantiene `payment.status = "PENDING"`, escala a Facturación (`PAYMENT_RECEIPT_PENDING_REVIEW`) e informa que se revisará la información para proceder con el registro.
   - *Dashboards y Telegram (`case.repository.pg.ts`)*: corregidos `dept_escalations`, `all_escalations`, `all_unassigned_convs`, `agent_loads` y `dept_breakdown` para exigir `conv.active_case_id = c.id` y `conv.status = 'open'`, eliminando conteos de escalaciones o casos huérfanos.
