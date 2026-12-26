@@ -1,4 +1,5 @@
 import type { AIProviderPort } from "../../../ai/application/ports/ai-provider.port";
+import type { SystemSettingsService } from "../../../settings/application/services/system-settings.service";
 import type { QualityCopilotRepositoryPort } from "../ports/quality-copilot.repository.port";
 import type {
   QualityCopilotFinding,
@@ -8,16 +9,19 @@ import type {
 import { COPILOT_DATA_CATALOG, GOTICKET_APP_MANUAL } from "../services/copilot-catalog";
 
 type ToolCall = {
+  id?: string;
+  type?: string;
   function: {
     name: string;
-    arguments: Record<string, unknown>;
+    arguments: Record<string, unknown> | string;
   };
 };
 
 type ChatMsg = {
   role: "system" | "user" | "assistant" | "tool";
-  content: string;
+  content: string | null;
   tool_calls?: ToolCall[];
+  tool_call_id?: string;
 };
 
 const COPILOT_TOOLS = [
@@ -78,6 +82,7 @@ export class QueryQualityCopilotUseCase {
   constructor(
     private readonly copilotRepo: QualityCopilotRepositoryPort,
     private readonly _llmProvider: AIProviderPort,
+    private readonly settingsService?: SystemSettingsService,
   ) {}
 
   async execute(
@@ -122,11 +127,13 @@ export class QueryQualityCopilotUseCase {
       { role: "user", content: input.question },
     ];
 
-    const ollamaUrl = (process.env.OLLAMA_BASE_URL || "http://localhost:11434").replace(/\/$/, "");
-    const ollamaModel = process.env.OLLAMA_MODEL || "qwen3.5:4b";
+    const aiSettings = this.settingsService ? await this.settingsService.getAiSettings() : null;
+    const provider = aiSettings?.provider ?? "ollama";
+    const ollamaUrl = (aiSettings?.ollamaBaseUrl || process.env.OLLAMA_BASE_URL || "http://localhost:11434").replace(/\/$/, "");
+    const ollamaModel = aiSettings?.ollamaModel || process.env.OLLAMA_MODEL || "qwen3.5:4b";
 
     let finalAnswer = "";
-    const MAX_STEPS = 5;
+    const MAX_STEPS = 8;
     let sqlErrorCount = 0;
 
     for (let step = 0; step < MAX_STEPS; step++) {
@@ -134,33 +141,100 @@ export class QueryQualityCopilotUseCase {
         onProgress?.("Analizando tu pregunta y planificando consulta...");
       }
 
-      let resp: Response;
+      let assistantMsg: { role?: string; content?: string; tool_calls?: ToolCall[] } | undefined;
       try {
-        resp = await fetch(`${ollamaUrl}/api/chat`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            model: ollamaModel,
-            stream: false,
-            think: false,
-            tools: COPILOT_TOOLS,
-            messages,
-          }),
-        });
+        if (provider === "ollama") {
+          const resp = await fetch(`${ollamaUrl}/api/chat`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              model: ollamaModel,
+              stream: false,
+              think: false,
+              tools: COPILOT_TOOLS,
+              messages,
+            }),
+          });
+          if (!resp.ok) {
+            finalAnswer = `Error del motor de IA (HTTP ${resp.status}).`;
+            break;
+          }
+          const data = (await resp.json()) as {
+            message?: { role?: string; content?: string; tool_calls?: ToolCall[] };
+          };
+          assistantMsg = data.message;
+        } else {
+          const endpoint =
+            provider === "gemini"
+              ? "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+              : provider === "openai"
+                ? "https://api.openai.com/v1/chat/completions"
+                : provider === "openrouter"
+                  ? "https://openrouter.ai/api/v1/chat/completions"
+                  : provider === "groq"
+                    ? "https://api.groq.com/openai/v1/chat/completions"
+                    : provider === "deepseek"
+                      ? "https://api.deepseek.com/v1/chat/completions"
+                      : `${(aiSettings?.localOpenaiBaseUrl || "http://localhost:1234/v1").replace(/\/+$/, "")}/chat/completions`;
+
+          const apiKey =
+            provider === "gemini"
+              ? aiSettings?.geminiApiKey
+              : provider === "openai"
+                ? aiSettings?.openaiApiKey
+                : provider === "openrouter"
+                  ? aiSettings?.openrouterApiKey
+                  : provider === "groq"
+                    ? aiSettings?.groqApiKey
+                    : provider === "deepseek"
+                      ? aiSettings?.deepseekApiKey
+                      : aiSettings?.localOpenaiApiKey;
+
+          const model =
+            provider === "gemini"
+              ? aiSettings?.geminiModel
+              : provider === "openai"
+                ? aiSettings?.openaiModel
+                : provider === "openrouter"
+                  ? aiSettings?.openrouterModel
+                  : provider === "groq"
+                    ? aiSettings?.groqModel
+                    : provider === "deepseek"
+                      ? aiSettings?.deepseekModel
+                      : aiSettings?.localOpenaiModel;
+
+          if (!model?.trim()) {
+            finalAnswer = `No hay un modelo configurado para ${provider}. Selecciona y guarda un modelo en Configuración → Inteligencia Artificial.`;
+            break;
+          }
+
+          const headers: Record<string, string> = { "Content-Type": "application/json" };
+          if (apiKey?.trim()) headers["Authorization"] = `Bearer ${apiKey.trim()}`;
+
+          const resp = await fetch(endpoint, {
+            method: "POST",
+            headers,
+            body: JSON.stringify({
+              model,
+              tools: COPILOT_TOOLS,
+              messages,
+            }),
+          });
+          if (!resp.ok) {
+            const errTxt = await resp.text().catch(() => "");
+            finalAnswer = `Error del motor de IA (${provider} HTTP ${resp.status}): ${errTxt.slice(0, 150)}`;
+            break;
+          }
+          const data = (await resp.json()) as {
+            choices?: Array<{ message?: { role?: string; content?: string; tool_calls?: ToolCall[] } }>;
+          };
+          assistantMsg = data.choices?.[0]?.message;
+        }
       } catch (err) {
-        finalAnswer = `No se pudo conectar con el motor de IA: ${err instanceof Error ? err.message : String(err)}`;
+        finalAnswer = `No se pudo conectar con el motor de IA (${provider}): ${err instanceof Error ? err.message : String(err)}`;
         break;
       }
 
-      if (!resp.ok) {
-        finalAnswer = `Error del motor de IA (HTTP ${resp.status}).`;
-        break;
-      }
-
-      const data = (await resp.json()) as {
-        message?: { role?: string; content?: string; tool_calls?: ToolCall[] };
-      };
-      const assistantMsg = data.message;
       if (!assistantMsg) {
         finalAnswer = "El motor de IA no devolvió respuesta.";
         break;
@@ -180,7 +254,17 @@ export class QueryQualityCopilotUseCase {
 
       for (const tc of toolCalls) {
         const fnName = tc.function?.name;
-        const args = tc.function?.arguments ?? {};
+        const rawArgs = tc.function?.arguments;
+        let args: Record<string, unknown> = {};
+        if (typeof rawArgs === "string") {
+          try {
+            args = JSON.parse(rawArgs) as Record<string, unknown>;
+          } catch {
+            args = {};
+          }
+        } else if (rawArgs && typeof rawArgs === "object") {
+          args = rawArgs;
+        }
         let toolOutput: unknown;
 
         if (fnName === "consultar_sql") {
@@ -220,6 +304,7 @@ export class QueryQualityCopilotUseCase {
 
         messages.push({
           role: "tool",
+          ...(tc.id ? { tool_call_id: tc.id } : {}),
           content: JSON.stringify(toolOutput),
         });
       }

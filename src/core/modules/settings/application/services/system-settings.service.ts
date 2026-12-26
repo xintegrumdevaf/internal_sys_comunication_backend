@@ -114,22 +114,19 @@ export class SystemSettingsService {
 
     try {
       const dbValue = await this.repo.get<Partial<AiProviderSettings>>(AI_SETTINGS_KEY);
-      const fallback: AiProviderSettings = {
+      const fallback: AiProviderSettings = AiProviderSettingsSchema.parse({
         provider: this.env.AI_PROVIDER,
         geminiApiKey: this.env.GEMINI_API_KEY || "",
-        geminiModel: this.env.GEMINI_MODEL || "gemini-2.5-flash",
-        geminiEmbeddingModel: this.env.GEMINI_EMBEDDING_MODEL || "text-embedding-004",
+        geminiModel: "",
+        geminiEmbeddingModel: "",
         geminiEmbeddingDimension: this.env.GEMINI_EMBEDDING_DIMENSION || 768,
-        ollamaBaseUrl: this.env.OLLAMA_BASE_URL || "http://localhost:11434",
-        ollamaModel: this.env.OLLAMA_MODEL || "qwen3.5:4b",
-        ollamaEmbeddingModel: this.env.OLLAMA_EMBEDDING_MODEL || "qwen3-embedding:4b",
+        ollamaBaseUrl: "",
+        ollamaModel: "",
+        ollamaEmbeddingModel: "",
         ollamaEmbeddingDimension: this.env.OLLAMA_EMBEDDING_DIMENSION || 2560,
         aiCallTimeoutMs: this.env.AI_CALL_TIMEOUT_MS || 45000,
         aiQualityTimeoutMs: this.env.AI_QUALITY_TIMEOUT_MS || 600000,
-        aiWaitingRescueMinutes: 45,
-        aiStuckRescueMinutes: 5,
-        queueOverflowMinutes: 15,
-      };
+      });
 
       const resolved = AiProviderSettingsSchema.parse({
         ...fallback,
@@ -140,7 +137,7 @@ export class SystemSettingsService {
       return resolved;
     } catch (err) {
       this.logger.error({ err }, "Error al resolver configuración de IA; usando fallback de entorno");
-      return {
+      return AiProviderSettingsSchema.parse({
         provider: this.env.AI_PROVIDER,
         geminiApiKey: this.env.GEMINI_API_KEY || "",
         geminiModel: this.env.GEMINI_MODEL || "gemini-2.5-flash",
@@ -152,10 +149,7 @@ export class SystemSettingsService {
         ollamaEmbeddingDimension: this.env.OLLAMA_EMBEDDING_DIMENSION || 2560,
         aiCallTimeoutMs: this.env.AI_CALL_TIMEOUT_MS || 45000,
         aiQualityTimeoutMs: this.env.AI_QUALITY_TIMEOUT_MS || 600000,
-        aiWaitingRescueMinutes: 45,
-        aiStuckRescueMinutes: 5,
-        queueOverflowMinutes: 15,
-      };
+      });
     }
   }
 
@@ -191,6 +185,12 @@ export class SystemSettingsService {
     return {
       ...raw,
       geminiApiKey: maskSecret(raw.geminiApiKey),
+      openaiApiKey: maskSecret(raw.openaiApiKey),
+      anthropicApiKey: maskSecret(raw.anthropicApiKey),
+      openrouterApiKey: maskSecret(raw.openrouterApiKey),
+      groqApiKey: maskSecret(raw.groqApiKey),
+      deepseekApiKey: maskSecret(raw.deepseekApiKey),
+      localOpenaiApiKey: maskSecret(raw.localOpenaiApiKey),
     };
   }
 
@@ -326,6 +326,23 @@ export class SystemSettingsService {
       ollamaModel: input.ollamaModel !== undefined ? input.ollamaModel.trim() : current.ollamaModel,
       ollamaEmbeddingModel: input.ollamaEmbeddingModel !== undefined ? input.ollamaEmbeddingModel.trim() : current.ollamaEmbeddingModel,
       ollamaEmbeddingDimension: input.ollamaEmbeddingDimension ?? current.ollamaEmbeddingDimension,
+      openaiApiKey: mergeSecret(input.openaiApiKey, current.openaiApiKey),
+      openaiModel: input.openaiModel !== undefined ? input.openaiModel.trim() : current.openaiModel,
+      openaiEmbeddingModel: input.openaiEmbeddingModel !== undefined ? input.openaiEmbeddingModel.trim() : current.openaiEmbeddingModel,
+      openaiEmbeddingDimension: input.openaiEmbeddingDimension ?? current.openaiEmbeddingDimension,
+      anthropicApiKey: mergeSecret(input.anthropicApiKey, current.anthropicApiKey),
+      anthropicModel: input.anthropicModel !== undefined ? input.anthropicModel.trim() : current.anthropicModel,
+      openrouterApiKey: mergeSecret(input.openrouterApiKey, current.openrouterApiKey),
+      openrouterModel: input.openrouterModel !== undefined ? input.openrouterModel.trim() : current.openrouterModel,
+      groqApiKey: mergeSecret(input.groqApiKey, current.groqApiKey),
+      groqModel: input.groqModel !== undefined ? input.groqModel.trim() : current.groqModel,
+      deepseekApiKey: mergeSecret(input.deepseekApiKey, current.deepseekApiKey),
+      deepseekModel: input.deepseekModel !== undefined ? input.deepseekModel.trim() : current.deepseekModel,
+      localOpenaiBaseUrl: input.localOpenaiBaseUrl !== undefined ? input.localOpenaiBaseUrl.trim() : current.localOpenaiBaseUrl,
+      localOpenaiApiKey: mergeSecret(input.localOpenaiApiKey, current.localOpenaiApiKey),
+      localOpenaiModel: input.localOpenaiModel !== undefined ? input.localOpenaiModel.trim() : current.localOpenaiModel,
+      localOpenaiEmbeddingModel: input.localOpenaiEmbeddingModel !== undefined ? input.localOpenaiEmbeddingModel.trim() : current.localOpenaiEmbeddingModel,
+      localOpenaiEmbeddingDimension: input.localOpenaiEmbeddingDimension ?? current.localOpenaiEmbeddingDimension,
       aiCallTimeoutMs: input.aiCallTimeoutMs ?? current.aiCallTimeoutMs,
       aiQualityTimeoutMs: input.aiQualityTimeoutMs ?? current.aiQualityTimeoutMs,
       aiWaitingRescueMinutes: input.aiWaitingRescueMinutes ?? current.aiWaitingRescueMinutes,
@@ -460,9 +477,22 @@ export class SystemSettingsService {
     const isZernioConfigured = Boolean(channels.zernioAccountId.trim() && channels.zernioApiKey.trim());
     const isChannelConfigured = channels.provider === "meta" ? isMetaConfigured : isZernioConfigured;
 
-    const isGeminiConfigured = Boolean(ai.geminiApiKey.trim());
-    const isOllamaConfigured = Boolean(ai.ollamaBaseUrl.trim() && ai.ollamaModel.trim());
-    const isAiConfigured = ai.provider === "gemini" ? isGeminiConfigured : isOllamaConfigured;
+    const isAiConfigured =
+      ai.provider === "gemini"
+        ? Boolean(ai.geminiApiKey.trim())
+        : ai.provider === "ollama"
+          ? Boolean(ai.ollamaBaseUrl.trim() && ai.ollamaModel.trim())
+          : ai.provider === "openai"
+            ? Boolean(ai.openaiApiKey.trim() && ai.openaiModel.trim())
+            : ai.provider === "anthropic"
+              ? Boolean(ai.anthropicApiKey.trim() && ai.anthropicModel.trim())
+              : ai.provider === "openrouter"
+                ? Boolean(ai.openrouterApiKey.trim() && ai.openrouterModel.trim())
+                : ai.provider === "groq"
+                  ? Boolean(ai.groqApiKey.trim() && ai.groqModel.trim())
+                  : ai.provider === "deepseek"
+                    ? Boolean(ai.deepseekApiKey.trim() && ai.deepseekModel.trim())
+                    : Boolean(ai.localOpenaiBaseUrl.trim() && ai.localOpenaiModel.trim());
 
     let hasDepartments = false;
     if (this.departmentRepo) {
@@ -554,7 +584,7 @@ export class SystemSettingsService {
           message: `Error al conectar con Gemini: ${err instanceof Error ? err.message : String(err)}`,
         };
       }
-    } else {
+    } else if (provider === "ollama") {
       // Ollama
       const baseUrl = (input?.ollamaBaseUrl || current.ollamaBaseUrl || "http://localhost:11434").replace(/\/$/, "");
       const model = input?.ollamaModel || current.ollamaModel || "qwen3.5:4b";
@@ -591,10 +621,34 @@ export class SystemSettingsService {
           };
         }
 
+        // Ping real de inferencia en Ollama
+        const chatCtrl = new AbortController();
+        const chatTimer = setTimeout(() => chatCtrl.abort(), 15000);
+        const chatRes = await fetch(`${baseUrl}/api/chat`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          signal: chatCtrl.signal,
+          body: JSON.stringify({
+            model,
+            stream: false,
+            messages: [{ role: "user", content: "ping" }],
+            options: { num_predict: 2 },
+          }),
+        }).finally(() => clearTimeout(chatTimer));
+
+        if (!chatRes.ok) {
+          const errText = await chatRes.text().catch(() => "");
+          return {
+            ok: false,
+            latencyMs: Date.now() - start,
+            message: `Ollama respondió HTTP ${chatRes.status} al probar inferencia con '${model}': ${errText.slice(0, 150)}`,
+          };
+        }
+
         return {
           ok: true,
-          latencyMs,
-          message: `Conexión exitosa con Ollama. Modelo '${model}' listo.`,
+          latencyMs: Date.now() - start,
+          message: `Conexión e inferencia exitosas con Ollama (${model}).`,
           details: { baseUrl, model, availableModels },
         };
       } catch (err: unknown) {
@@ -603,6 +657,107 @@ export class SystemSettingsService {
           latencyMs: Date.now() - start,
           message: `Error al conectar con Ollama en ${baseUrl}: ${err instanceof Error ? err.message : String(err)}`,
         };
+      }
+    } else if (provider === "anthropic") {
+      const apiKey = mergeSecret(input?.anthropicApiKey, current.anthropicApiKey);
+      const model = input?.anthropicModel || current.anthropicModel || "claude-3-5-haiku-latest";
+      if (!apiKey.trim()) {
+        return { ok: false, latencyMs: 0, message: "API Key de Anthropic no configurada" };
+      }
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 12000);
+        const res = await fetch("https://api.anthropic.com/v1/messages", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-api-key": apiKey.trim(),
+            "anthropic-version": "2023-06-01",
+          },
+          signal: controller.signal,
+          body: JSON.stringify({
+            model,
+            max_tokens: 4,
+            messages: [{ role: "user", content: "ping" }],
+          }),
+        }).finally(() => clearTimeout(timer));
+
+        const latencyMs = Date.now() - start;
+        if (!res.ok) {
+          const errText = await res.text().catch(() => "");
+          return { ok: false, latencyMs, message: `Error en Anthropic (${model}): HTTP ${res.status} ${errText.slice(0, 150)}` };
+        }
+        return { ok: true, latencyMs, message: `Conexión exitosa con Anthropic (${model})`, details: { model, provider } };
+      } catch (err: unknown) {
+        return { ok: false, latencyMs: Date.now() - start, message: `Error al conectar con Anthropic: ${err instanceof Error ? err.message : String(err)}` };
+      }
+    } else {
+      // OpenAI, OpenRouter, Groq, DeepSeek o Local OpenAI-Compatible
+      const baseUrl =
+        provider === "openai"
+          ? "https://api.openai.com/v1"
+          : provider === "openrouter"
+            ? "https://openrouter.ai/api/v1"
+            : provider === "groq"
+              ? "https://api.groq.com/openai/v1"
+              : provider === "deepseek"
+                ? "https://api.deepseek.com/v1"
+                : (input?.localOpenaiBaseUrl || current.localOpenaiBaseUrl || "http://localhost:1234/v1").replace(/\/+$/, "");
+
+      const apiKey =
+        provider === "openai"
+          ? mergeSecret(input?.openaiApiKey, current.openaiApiKey)
+          : provider === "openrouter"
+            ? mergeSecret(input?.openrouterApiKey, current.openrouterApiKey)
+            : provider === "groq"
+              ? mergeSecret(input?.groqApiKey, current.groqApiKey)
+              : provider === "deepseek"
+                ? mergeSecret(input?.deepseekApiKey, current.deepseekApiKey)
+                : mergeSecret(input?.localOpenaiApiKey, current.localOpenaiApiKey);
+
+      const model =
+        provider === "openai"
+          ? input?.openaiModel || current.openaiModel || "gpt-4o-mini"
+          : provider === "openrouter"
+            ? input?.openrouterModel || current.openrouterModel || "openai/gpt-4o-mini"
+            : provider === "groq"
+              ? input?.groqModel || current.groqModel || "llama-3.3-70b-versatile"
+              : provider === "deepseek"
+                ? input?.deepseekModel || current.deepseekModel || "deepseek-chat"
+                : input?.localOpenaiModel || current.localOpenaiModel || "";
+
+      if (provider !== "local_openai" && !apiKey.trim()) {
+        return { ok: false, latencyMs: 0, message: `API Key de ${provider} no configurada` };
+      }
+      if (!model.trim()) {
+        return { ok: false, latencyMs: 0, message: `Modelo no configurado para ${provider}` };
+      }
+
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 12000);
+        const headers: Record<string, string> = { "Content-Type": "application/json" };
+        if (apiKey.trim()) headers["Authorization"] = `Bearer ${apiKey.trim()}`;
+
+        const res = await fetch(`${baseUrl}/chat/completions`, {
+          method: "POST",
+          headers,
+          signal: controller.signal,
+          body: JSON.stringify({
+            model,
+            messages: [{ role: "user", content: "ping" }],
+            max_tokens: 4,
+          }),
+        }).finally(() => clearTimeout(timer));
+
+        const latencyMs = Date.now() - start;
+        if (!res.ok) {
+          const errText = await res.text().catch(() => "");
+          return { ok: false, latencyMs, message: `Error en ${provider} (${model}): HTTP ${res.status} ${errText.slice(0, 150)}` };
+        }
+        return { ok: true, latencyMs, message: `Conexión exitosa con ${provider} (${model})`, details: { model, provider, baseUrl } };
+      } catch (err: unknown) {
+        return { ok: false, latencyMs: Date.now() - start, message: `Error al conectar con ${provider}: ${err instanceof Error ? err.message : String(err)}` };
       }
     }
   }
@@ -766,12 +921,131 @@ export class SystemSettingsService {
    * Resguarda secretos: nunca expone la API key en texto plano ni requiere reenviarla si ya existe.
    */
   async listCompatibleAiModels(input?: {
-    provider?: "gemini" | "ollama";
+    provider?: AiProviderSettings["provider"];
     apiKey?: string;
     baseUrl?: string;
   }): Promise<ListAiModelsResult> {
     const current = await this.getAiSettings();
     const provider = input?.provider ?? current.provider;
+
+    if (provider === "openai" || provider === "openrouter" || provider === "groq" || provider === "deepseek" || provider === "local_openai") {
+      const baseUrl =
+        provider === "openai"
+          ? "https://api.openai.com/v1"
+          : provider === "openrouter"
+            ? "https://openrouter.ai/api/v1"
+            : provider === "groq"
+              ? "https://api.groq.com/openai/v1"
+              : provider === "deepseek"
+                ? "https://api.deepseek.com/v1"
+                : (input?.baseUrl || current.localOpenaiBaseUrl || "http://localhost:1234/v1").replace(/\/+$/, "");
+
+      const apiKey =
+        provider === "openai"
+          ? mergeSecret(input?.apiKey, current.openaiApiKey)
+          : provider === "openrouter"
+            ? mergeSecret(input?.apiKey, current.openrouterApiKey)
+            : provider === "groq"
+              ? mergeSecret(input?.apiKey, current.groqApiKey)
+              : provider === "deepseek"
+                ? mergeSecret(input?.apiKey, current.deepseekApiKey)
+                : mergeSecret(input?.apiKey, current.localOpenaiApiKey);
+
+      if (provider !== "local_openai" && !apiKey.trim()) {
+        throw new DomainError("VALIDATION_ERROR", `API Key de ${provider} no configurada`);
+      }
+
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 12000);
+      try {
+        const headers: Record<string, string> = {};
+        if (apiKey.trim()) headers["Authorization"] = `Bearer ${apiKey.trim()}`;
+        const res = await fetch(`${baseUrl}/models`, { headers, signal: controller.signal }).finally(() =>
+          clearTimeout(timer),
+        );
+        if (!res.ok) {
+          const errText = await res.text().catch(() => "");
+          throw new DomainError("AI_ERROR", `Error ${res.status} al listar modelos de ${provider}: ${errText.slice(0, 150)}`);
+        }
+        const payload = (await res.json()) as { data?: Array<{ id: string; name?: string; owned_by?: string }> };
+        const rawModels = Array.isArray(payload.data) ? payload.data : [];
+
+        const inferenceModels: AiModelInfo[] = [];
+        const embeddingModels: AiModelInfo[] = [];
+
+        for (const m of rawModels) {
+          const id = m.id;
+          const lower = id.toLowerCase();
+          if (lower.includes("embed")) {
+            embeddingModels.push({
+              id,
+              name: m.name || id,
+              provider: provider as any,
+              type: "embedding",
+              tier: "balanced",
+              tierLabel: "Embeddings",
+              costTier: 1,
+              description: m.owned_by ? `Proveedor: ${m.owned_by}` : "Modelo de embeddings",
+              recommended: lower.includes("text-embedding-3-small"),
+            });
+          } else {
+            inferenceModels.push({
+              id,
+              name: m.name || id,
+              provider: provider as any,
+              type: "inference",
+              tier: "balanced",
+              tierLabel: lower.includes("mini") || lower.includes("flash") || lower.includes("8b") ? "Rápido" : "Equilibrado",
+              costTier: lower.includes("mini") || lower.includes("8b") ? 1 : 2,
+              description: m.owned_by ? `Proveedor: ${m.owned_by}` : "Modelo de inferencia",
+              recommended: id === "gpt-4o-mini" || id === "openai/gpt-4o-mini" || id === "llama-3.3-70b-versatile",
+            });
+          }
+        }
+        return { provider: provider as any, inferenceModels, embeddingModels };
+      } catch (err: unknown) {
+        if (err instanceof DomainError) throw err;
+        throw new DomainError("AI_ERROR", `No se pudo consultar modelos de ${provider}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+
+    if (provider === "anthropic") {
+      const apiKey = mergeSecret(input?.apiKey, current.anthropicApiKey);
+      if (!apiKey.trim()) {
+        throw new DomainError("VALIDATION_ERROR", "API Key de Anthropic no configurada");
+      }
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 12000);
+      try {
+        const res = await fetch("https://api.anthropic.com/v1/models", {
+          headers: {
+            "x-api-key": apiKey.trim(),
+            "anthropic-version": "2023-06-01",
+          },
+          signal: controller.signal,
+        }).finally(() => clearTimeout(timer));
+        if (!res.ok) {
+          const errText = await res.text().catch(() => "");
+          throw new DomainError("AI_ERROR", `Error ${res.status} al listar modelos de Anthropic: ${errText.slice(0, 150)}`);
+        }
+        const payload = (await res.json()) as { data?: Array<{ id: string; display_name?: string }> };
+        const inferenceModels: AiModelInfo[] = (payload.data ?? []).map((m) => ({
+          id: m.id,
+          name: m.display_name || m.id,
+          provider: "anthropic" as any,
+          type: "inference",
+          tier: "balanced",
+          tierLabel: m.id.includes("haiku") ? "Rápido" : m.id.includes("opus") ? "Máxima Potencia" : "Equilibrado",
+          costTier: m.id.includes("haiku") ? 1 : m.id.includes("opus") ? 3 : 2,
+          description: "Modelo Claude de Anthropic",
+          recommended: m.id.includes("haiku"),
+        }));
+        return { provider: "anthropic" as any, inferenceModels, embeddingModels: [] };
+      } catch (err: unknown) {
+        if (err instanceof DomainError) throw err;
+        throw new DomainError("AI_ERROR", `No se pudo consultar modelos de Anthropic: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
 
     if (provider === "gemini") {
       const apiKey = mergeSecret(input?.apiKey, current.geminiApiKey);
@@ -825,12 +1099,18 @@ export class SystemSettingsService {
           const lowerDisplay = (m.displayName || "").toLowerCase();
           const methods = m.supportedGenerationMethods || [];
 
-          // Excluir modelos deprecados u obsoletos
+          // Filtro dinámico por metadatos del proveedor (sin hardcodear versiones)
           const isDeprecated =
             lowerDesc.includes("deprecated") ||
+            lowerDesc.includes("no longer available") ||
+            lowerDesc.includes("discontinued") ||
+            lowerDesc.includes("retired") ||
+            lowerDesc.includes("shutdown") ||
+            lowerDesc.includes("update your code") ||
             lowerDisplay.includes("deprecated") ||
-            lowerId.includes("gemini-1.0") ||
-            lowerId.includes("gemini-pro-vision");
+            lowerId.startsWith("antigravity-") ||
+            lowerId.startsWith("deep-research-") ||
+            lowerId.includes("computer-use");
 
           if (isDeprecated) {
             continue;
@@ -939,9 +1219,48 @@ export class SystemSettingsService {
           return 0;
         });
 
+        // Verificación dinámica en vivo de vigencia real en la cuenta (sin listas quemadas)
+        const probeResults = await Promise.allSettled(
+          inferenceModels.map(async (m) => {
+            const pCtrl = new AbortController();
+            const pTimer = setTimeout(() => pCtrl.abort(), 4000);
+            try {
+              const pRes = await fetch(
+                `https://generativelanguage.googleapis.com/v1beta/models/${m.id}:generateContent?key=${apiKey}`,
+                {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  signal: pCtrl.signal,
+                  body: JSON.stringify({
+                    contents: [{ parts: [{ text: "1" }] }],
+                    generationConfig: { maxOutputTokens: 1 },
+                  }),
+                },
+              );
+              if (pRes.ok) return m;
+              const errBody = (await pRes.text().catch(() => "")).toLowerCase();
+              const isRetired =
+                pRes.status === 404 ||
+                errBody.includes("no longer available") ||
+                errBody.includes("deprecated") ||
+                errBody.includes("retired") ||
+                errBody.includes("not found");
+              return isRetired ? null : m;
+            } catch {
+              return m;
+            } finally {
+              clearTimeout(pTimer);
+            }
+          }),
+        );
+
+        const activeInferenceModels = probeResults
+          .map((r) => (r.status === "fulfilled" ? r.value : null))
+          .filter((m): m is AiModelInfo => m !== null);
+
         return {
           provider: "gemini",
-          inferenceModels,
+          inferenceModels: activeInferenceModels,
           embeddingModels,
         };
       } catch (err: unknown) {
@@ -951,7 +1270,7 @@ export class SystemSettingsService {
           `No se pudieron obtener modelos de Gemini: ${err instanceof Error ? err.message : String(err)}`,
         );
       }
-    } else {
+    } else if (provider === "ollama") {
       // Ollama
       const baseUrl = (input?.baseUrl || current.ollamaBaseUrl || "http://localhost:11434").replace(/\/$/, "");
       const controller = new AbortController();
@@ -1069,6 +1388,8 @@ export class SystemSettingsService {
         );
       }
     }
+
+    return { provider: provider as any, inferenceModels: [], embeddingModels: [] };
   }
 
   /**

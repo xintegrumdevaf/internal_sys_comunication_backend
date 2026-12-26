@@ -57,21 +57,57 @@ export const WhatsAppChannelSettingsSchema = z.object({
 
 export type WhatsAppChannelSettings = z.infer<typeof WhatsAppChannelSettingsSchema>;
 
+export const AiProviderTypeSchema = z.enum([
+  "ollama",
+  "gemini",
+  "openai",
+  "anthropic",
+  "openrouter",
+  "groq",
+  "deepseek",
+  "local_openai",
+]);
+
+export type AiProviderType = z.infer<typeof AiProviderTypeSchema>;
+
 /**
  * Esquema de configuración de proveedores de IA y modelos dinámicos.
  */
 export const AiProviderSettingsSchema = z.object({
-  provider: z.enum(["ollama", "gemini"]).default("gemini"),
+  provider: AiProviderTypeSchema.default("gemini"),
   // Gemini
   geminiApiKey: z.string().default(""),
-  geminiModel: z.string().default("gemini-2.5-flash"),
-  geminiEmbeddingModel: z.string().default("text-embedding-004"),
+  geminiModel: z.string().default(""),
+  geminiEmbeddingModel: z.string().default(""),
   geminiEmbeddingDimension: z.number().int().positive().default(768),
   // Ollama
-  ollamaBaseUrl: z.string().default("http://localhost:11434"),
-  ollamaModel: z.string().default("qwen3.5:4b"),
-  ollamaEmbeddingModel: z.string().default("qwen3-embedding:4b"),
+  ollamaBaseUrl: z.string().default(""),
+  ollamaModel: z.string().default(""),
+  ollamaEmbeddingModel: z.string().default(""),
   ollamaEmbeddingDimension: z.number().int().positive().default(2560),
+  // OpenAI
+  openaiApiKey: z.string().default(""),
+  openaiModel: z.string().default(""),
+  openaiEmbeddingModel: z.string().default(""),
+  openaiEmbeddingDimension: z.number().int().positive().default(1536),
+  // Anthropic
+  anthropicApiKey: z.string().default(""),
+  anthropicModel: z.string().default(""),
+  // OpenRouter
+  openrouterApiKey: z.string().default(""),
+  openrouterModel: z.string().default(""),
+  // Groq
+  groqApiKey: z.string().default(""),
+  groqModel: z.string().default(""),
+  // DeepSeek
+  deepseekApiKey: z.string().default(""),
+  deepseekModel: z.string().default(""),
+  // Local OpenAI-Compatible (LM Studio, vLLM, LocalAI, llama.cpp)
+  localOpenaiBaseUrl: z.string().default(""),
+  localOpenaiApiKey: z.string().default(""),
+  localOpenaiModel: z.string().default(""),
+  localOpenaiEmbeddingModel: z.string().default(""),
+  localOpenaiEmbeddingDimension: z.number().int().positive().default(768),
   // Parámetros operativos
   aiCallTimeoutMs: z.number().int().positive().default(45000),
   aiQualityTimeoutMs: z.number().int().positive().default(600000),
@@ -122,7 +158,7 @@ export interface SystemSetupStatus {
   hasAgents: boolean;
   isInitialSetupComplete: boolean;
   activeChannelProvider: "meta" | "zernio";
-  activeAiProvider: "ollama" | "gemini";
+  activeAiProvider: AiProviderType;
 }
 
 /**

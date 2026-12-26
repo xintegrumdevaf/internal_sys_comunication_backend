@@ -131,6 +131,8 @@ import { AiInterpretationAdapter } from "../modules/cases/infrastructure/ai/ai-i
 import { OllamaAdapter } from "../modules/ai/infrastructure/ollama/ollama-adapter";
 import { GeminiAdapter } from "../modules/ai/infrastructure/gemini/gemini-adapter";
 import { DynamicAiProvider } from "../modules/ai/infrastructure/dynamic/dynamic-ai-provider";
+import { OpenAiCompatibleAdapter } from "../modules/ai/infrastructure/openai/openai-compatible-adapter";
+import { AnthropicAdapter } from "../modules/ai/infrastructure/anthropic/anthropic-adapter";
 import { DynamicEmbeddingProvider } from "../modules/ai/infrastructure/dynamic/dynamic-embedding-provider";
 import { ComposeCustomerReplyUseCase } from "../modules/ai/application/use-cases/compose-customer-reply.use-case";
 import { TranscribeAudioUseCase } from "../modules/ai/application/use-cases/transcribe-audio.use-case";
@@ -462,7 +464,14 @@ export function createContainer(): Container {
     promptResolver,
     systemSettingsService,
   );
-  const aiProvider = new DynamicAiProvider(systemSettingsService, geminiProvider, ollamaProvider);
+  const aiProvider = new DynamicAiProvider(systemSettingsService, geminiProvider, ollamaProvider, {
+    openai: new OpenAiCompatibleAdapter("openai", systemSettingsService, logger),
+    openrouter: new OpenAiCompatibleAdapter("openrouter", systemSettingsService, logger),
+    groq: new OpenAiCompatibleAdapter("groq", systemSettingsService, logger),
+    deepseek: new OpenAiCompatibleAdapter("deepseek", systemSettingsService, logger),
+    local_openai: new OpenAiCompatibleAdapter("local_openai", systemSettingsService, logger),
+    anthropic: new AnthropicAdapter(systemSettingsService, logger),
+  });
   const interpretationProvider = new AiInterpretationAdapter(aiProvider, aiLogger);
   const composeReply = new ComposeCustomerReplyUseCase(aiProvider);
   const transcribeAudio = new TranscribeAudioUseCase(aiProvider);
@@ -1527,7 +1536,7 @@ export function createContainer(): Container {
     }),
   );
   const qualityCopilotRepo = new QualityCopilotRepositoryPg(pgPool);
-  const queryQualityCopilot = new QueryQualityCopilotUseCase(qualityCopilotRepo, ollamaProvider);
+  const queryQualityCopilot = new QueryQualityCopilotUseCase(qualityCopilotRepo, ollamaProvider, systemSettingsService);
 
   app.use(
     createQualityRouter({

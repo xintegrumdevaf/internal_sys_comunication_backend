@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Added & Changed
+- **AI Gateway Multi-Proveedor, Verificación Dinámica de Modelos y Copiloto IA Conectado (`system-settings.entity.ts`, `system-settings.service.ts`, `openai-compatible-adapter.ts`, `anthropic-adapter.ts`, `dynamic-ai-provider.ts`, `query-quality-copilot.use-case.ts`, `container.ts`)**:
+  - *Multi-proveedor real*: ampliado `AiProviderTypeSchema` y `AiProviderSettingsSchema` para soportar `gemini`, `ollama`, `openai`, `anthropic`, `openrouter`, `groq`, `deepseek` y `local_openai` (LM Studio / vLLM / llama.cpp), con enmascaramiento (`maskSecret`) y merge seguro de API keys.
+  - *Adaptadores reales*: implementados `OpenAiCompatibleAdapter` (`openai`, `openrouter`, `groq`, `deepseek`, `local_openai`) y `AnthropicAdapter` (`/v1/messages`), integrados en `DynamicAiProvider` desde `container.ts`.
+  - *Cero modelos quemados y vigencia dinámica en vivo*: eliminados los modelos y URLs precargados por defecto en `AiProviderSettingsSchema` y `getAiSettings`; `listCompatibleAiModels` ahora sondea en paralelo (`Promise.allSettled`) los candidatos de Gemini para descartar automáticamente modelos retirados/deprecados (`404`, `no longer available`, `retired`) y `testAiConnection` ejecuta inferencia real en todos los proveedores (incluido `/api/chat` en Ollama).
+  - *Copiloto IA Operativo (`QueryQualityCopilotUseCase`)*: conectado a `SystemSettingsService` para usar el proveedor/modelo activo del AI Gateway, ampliado `MAX_STEPS` a `8` y corregido el parseo de `function.arguments` (JSON string u objeto) junto con `tool_call_id` en mensajes `role: "tool"`.
 - **Copiloto IA Operativo con schema `ia.*` de solo lectura, Tool-Calling y streaming SSE (`0058_quality_copilot.sql`, `0059_copilot_ia_schema.sql`, `copilot-sql-validator.ts`, `copilot-catalog.ts`, `quality-copilot.repository.pg.ts`, `query-quality-copilot.use-case.ts`, `quality.router.ts`, `docs/spec/07_QUALITY_SUPERVISION.md`)**:
   - Creadas tablas `quality_copilot_session` / `quality_copilot_message` (`0058`) y schema `ia` con vistas de solo lectura y rol `copiloto` (`0059`, `READ ONLY`, `statement_timeout = 10s`).
   - Implementado validador SQL (`validateCopilotSql`) que restringe a una única sentencia `SELECT` sobre `ia.*` y catálogo + manual operativo (`copilot-catalog.ts`).

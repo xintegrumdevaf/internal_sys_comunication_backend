@@ -10,16 +10,19 @@ import type {
   RefineTextToneOutput,
 } from "../../application/ports/ai-provider.port";
 import type { SystemSettingsService } from "../../../settings/application/services/system-settings.service";
+import type { AiProviderType } from "../../../settings/domain/system-settings.entity";
 
 /**
  * Proveedor de IA dinámico que delega la ejecución al proveedor activo configurado
- * en base de datos (Gemini u Ollama) sin requerir redespliegue ni reinicio.
+ * en base de datos (Gemini, Ollama, OpenAI, Anthropic, OpenRouter, Groq o Local OpenAI-Compatible)
+ * sin requerir redespliegue ni reinicio.
  */
 export class DynamicAiProvider implements AIProviderPort {
   constructor(
     private readonly settingsService: SystemSettingsService,
     private readonly geminiProvider: AIProviderPort,
     private readonly ollamaProvider: AIProviderPort,
+    private readonly extraProviders: Partial<Record<AiProviderType, AIProviderPort>> = {},
   ) {}
 
   private async getActiveProvider(): Promise<AIProviderPort> {
@@ -28,7 +31,10 @@ export class DynamicAiProvider implements AIProviderPort {
       if (settings.provider === "ollama") {
         return this.ollamaProvider;
       }
-      return this.geminiProvider;
+      if (settings.provider === "gemini") {
+        return this.geminiProvider;
+      }
+      return this.extraProviders[settings.provider] ?? this.geminiProvider;
     } catch {
       return this.geminiProvider;
     }

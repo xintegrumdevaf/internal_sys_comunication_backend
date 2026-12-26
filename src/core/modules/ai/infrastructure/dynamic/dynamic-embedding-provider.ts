@@ -17,7 +17,7 @@ export class DynamicEmbeddingProvider implements EmbeddingProviderPort {
   private async getProvider(): Promise<EmbeddingProviderPort> {
     try {
       const settings = await this.settingsService.getAiSettings();
-      this.currentProviderName = settings.provider;
+      this.currentProviderName = settings.provider === "ollama" ? "ollama" : "gemini";
       if (settings.provider === "ollama") {
         return this.ollamaEmbedding;
       }
