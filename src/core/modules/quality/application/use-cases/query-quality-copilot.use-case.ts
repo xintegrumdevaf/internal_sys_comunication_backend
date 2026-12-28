@@ -130,7 +130,6 @@ export class QueryQualityCopilotUseCase {
 
     const aiSettings = this.settingsService ? await this.settingsService.getAiSettings() : null;
     const target = aiSettings ? resolveAiProviderTarget(aiSettings) : null;
-    const provider = target?.provider ?? "ollama";
 
     let finalAnswer = "";
     const MAX_STEPS = 8;
@@ -142,9 +141,13 @@ export class QueryQualityCopilotUseCase {
       }
 
       if (!target || !target.model.trim() || !target.chatEndpoint.trim()) {
-        finalAnswer = `No hay un modelo o endpoint configurado para ${provider}. Configúralo en Configuración → Inteligencia Artificial.`;
+        finalAnswer = target
+          ? `No hay un modelo o endpoint configurado para ${target.provider}. Configúralo en Configuración → Inteligencia Artificial.`
+          : "No hay un proveedor de IA configurado. Configúralo en Configuración → Inteligencia Artificial.";
         break;
       }
+
+      const provider = target.provider;
 
       let assistantMsg: { role?: string; content?: string; tool_calls?: ToolCall[] } | undefined;
       try {
