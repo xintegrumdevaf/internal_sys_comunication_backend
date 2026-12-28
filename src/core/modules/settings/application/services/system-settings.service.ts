@@ -1,4 +1,5 @@
 import type { Env } from "../../../../../shared/config/env";
+import { resolveAiProviderTarget } from "../../../ai/infrastructure/provider-registry";
 import type { Logger } from "../../../../../shared/logging/logger";
 import type { SystemSettingsRepositoryPort } from "../ports/system-settings.repository.port";
 import type { DepartmentRepositoryPort } from "../../../departments/application/ports/department.repository.port";
@@ -194,6 +195,70 @@ export class SystemSettingsService {
     };
   }
 
+  private aiStatusCache: {
+    value: {
+      connected: boolean;
+      configured: boolean;
+      provider: string | null;
+      model: string | null;
+      latencyMs?: number;
+      message: string;
+    };
+    cachedAt: number;
+  } | null = null;
+
+  /**
+   * Estado público de conectividad del motor de IA (sin secretos), visible para todos los roles.
+   * Cacheado 60s para evitar sobrecargar al proveedor en cada cambio de pantalla.
+   */
+  async getPublicAiStatus(): Promise<{
+    connected: boolean;
+    configured: boolean;
+    provider: string | null;
+    model: string | null;
+    latencyMs?: number;
+    message: string;
+  }> {
+    if (this.aiStatusCache && Date.now() - this.aiStatusCache.cachedAt < 60_000) {
+      return this.aiStatusCache.value;
+    }
+
+    const ai = await this.getAiSettings();
+    const target = resolveAiProviderTarget(ai);
+    const hasEndpoint = Boolean(target.chatEndpoint.trim());
+    const hasModel = Boolean(target.model.trim());
+    const needsKey = target.provider !== "ollama" && target.provider !== "local_openai";
+    const hasKey = !needsKey || Boolean(target.apiKey.trim());
+
+    if (!hasEndpoint || !hasModel || !hasKey) {
+      const value = {
+        connected: false,
+        configured: false,
+        provider: target.provider ?? null,
+        model: target.model.trim() || null,
+        message: !hasModel
+          ? "Modelo de IA no seleccionado"
+          : !hasKey
+            ? "API Key de IA no configurada"
+            : "Endpoint de IA no configurado",
+      };
+      this.aiStatusCache = { value, cachedAt: Date.now() };
+      return value;
+    }
+
+    const res = await this.testAiConnection(ai);
+    const value = {
+      connected: res.ok,
+      configured: true,
+      provider: target.provider ?? null,
+      model: target.model.trim() || null,
+      latencyMs: res.latencyMs,
+      message: res.message,
+    };
+    this.aiStatusCache = { value, cachedAt: Date.now() };
+    return value;
+  }
+
   /**
    * Umbrales en minutos para rescatar casos estancados en atención con IA
    * y desbordar colas de departamentos sin asesores conectados.
@@ -314,6 +379,7 @@ export class SystemSettingsService {
     input: Partial<AiProviderSettings>,
     updatedBy?: string,
   ): Promise<AiProviderSettings> {
+    this.aiStatusCache = null;
     const current = await this.getAiSettings();
 
     const merged = {

@@ -1791,6 +1791,20 @@ export function createSettingsRouter(deps: SettingsRouterDeps): Router {
   });
 
   /**
+   * GET /api/settings/ai-status
+   * Estado resumido de conectividad de la IA (sin secretos), accesible a todos los roles autenticados.
+   */
+  router.get("/api/settings/ai-status", async (req, res, next) => {
+    try {
+      requireAuth(req);
+      const status = await deps.settingsService.getPublicAiStatus();
+      res.json({ data: status });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  /**
    * GET /api/settings/session-policy
    * Accesible a cualquier agente autenticado para conocer el tiempo de inactividad configurado.
    */

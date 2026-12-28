@@ -11,6 +11,8 @@ All notable changes to this project will be documented in this file.
   - Corregido `resetReviewsForReanalysis` agregando el prefijo `$` faltante en los parámetros SQL (`$${values.length}`), evitando el error `500 operator does not exist: timestamp with time zone >= integer` al ejecutar `POST /api/quality/reanalyze-all`.
 
 ### Added & Changed
+- **Endpoint público de estado de IA para todos los roles (`system-settings.service.ts`, `settings.router.ts`)**:
+  - Agregado `GET /api/settings/ai-status` (autenticado para `admin`, `manager` y `agent`) y `getPublicAiStatus()` con caché de 60s (invalidado al guardar ajustes de IA) para reportar conectividad real, proveedor y modelo activo sin exponer secretos.
 - **Cobertura completa y respuesta garantizada del Copiloto IA (`0061_copilot_ia_extended_views.sql`, `copilot-catalog.ts`, `query-quality-copilot.use-case.ts`, `container.ts`)**:
   - Agregadas vistas `ia.quality_findings`, `ia.quality_coaching_notes`, `ia.tags`, `ia.customer_tags` y columnas de progreso/error (`messages_total`, `messages_analyzed`, `error_message`, `started_at`) en `ia.quality_reviews`.
   - Agregada regla de contingencia para consultar fuentes alternativas (`ia.messages`, `ia.cases`, `ia.conversations`, `ia.escalations`, `ia.campaigns`, `ia.tags`) cuando existan evaluaciones de calidad fallidas o incompletas.
