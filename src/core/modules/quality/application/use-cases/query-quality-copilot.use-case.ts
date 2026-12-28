@@ -1,5 +1,7 @@
 import type { AIProviderPort } from "../../../ai/application/ports/ai-provider.port";
 import type { SystemSettingsService } from "../../../settings/application/services/system-settings.service";
+import type { AgentRepositoryPort } from "../../../departments/application/ports/agent.repository.port";
+import type { BatchEnqueueQualityReviewsUseCase } from "./batch-enqueue-quality-reviews.use-case";
 import { resolveAiProviderTarget } from "../../../ai/infrastructure/provider-registry";
 import type { QualityCopilotRepositoryPort } from "../ports/quality-copilot.repository.port";
 import type {
@@ -31,7 +33,7 @@ const COPILOT_TOOLS = [
     function: {
       name: "consultar_sql",
       description:
-        "Ejecuta una consulta SQL SELECT de solo lectura sobre las vistas ia.* (ia.conversations, ia.cases, ia.agents, ia.departments, ia.campaigns, ia.messages, ia.quality_reviews, ia.customers, ia.escalations).",
+        "Ejecuta una consulta SQL SELECT de solo lectura sobre las vistas ia.* (ia.conversations, ia.cases, ia.agents, ia.departments, ia.campaigns, ia.messages, ia.quality_reviews, ia.quality_findings, ia.quality_coaching_notes, ia.customers, ia.tags, ia.customer_tags, ia.escalations).",
       parameters: {
         type: "object",
         properties: {
@@ -77,6 +79,23 @@ const COPILOT_TOOLS = [
       },
     },
   },
+  {
+    type: "function",
+    function: {
+      name: "reintentar_analisis_fallidos",
+      description:
+        "Reencola en segundo plano los análisis de calidad en estado 'failed' de un período (opcionalmente filtrado por departamento o agente). Úsalo solo cuando el usuario pida reanalizar/reintentar los análisis fallidos.",
+      parameters: {
+        type: "object",
+        properties: {
+          fromIso: { type: "string", description: "Fecha inicial ISO opcional (por defecto últimos 30 días)." },
+          toIso: { type: "string", description: "Fecha final ISO opcional (por defecto ahora)." },
+          departmentId: { type: "string", description: "UUID de departamento opcional." },
+          agentId: { type: "string", description: "UUID de agente opcional." },
+        },
+      },
+    },
+  },
 ];
 
 export class QueryQualityCopilotUseCase {
@@ -84,6 +103,10 @@ export class QueryQualityCopilotUseCase {
     private readonly copilotRepo: QualityCopilotRepositoryPort,
     private readonly _llmProvider: AIProviderPort,
     private readonly settingsService?: SystemSettingsService,
+    private readonly ops?: {
+      batchEnqueue?: BatchEnqueueQualityReviewsUseCase;
+      agentRepo?: AgentRepositoryPort;
+    },
   ) {}
 
   async execute(
@@ -132,7 +155,7 @@ export class QueryQualityCopilotUseCase {
     const target = aiSettings ? resolveAiProviderTarget(aiSettings) : null;
 
     let finalAnswer = "";
-    const MAX_STEPS = 8;
+    const MAX_STEPS = 10;
     let sqlErrorCount = 0;
 
     for (let step = 0; step < MAX_STEPS; step++) {
@@ -264,6 +287,39 @@ export class QueryQualityCopilotUseCase {
         } else if (fnName === "buscar_manual") {
           onProgress?.("Consultando manual operativo de GoTicket...");
           toolOutput = { manual: GOTICKET_APP_MANUAL };
+        } else if (fnName === "reintentar_analisis_fallidos") {
+          if (!this.ops?.batchEnqueue || !this.ops?.agentRepo) {
+            toolOutput = { error: "El servicio de reencolado no está disponible en este contexto." };
+          } else {
+            const actor = await this.ops.agentRepo.findById(input.agentId);
+            if (!actor || (actor.role !== "admin" && actor.role !== "manager")) {
+              toolOutput = { error: "Solo administradores o supervisores pueden reencolar análisis de calidad." };
+            } else {
+              onProgress?.("Reencolando análisis de calidad fallidos...");
+              const from =
+                typeof args.fromIso === "string" && !Number.isNaN(Date.parse(args.fromIso))
+                  ? new Date(args.fromIso)
+                  : new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+              const to =
+                typeof args.toIso === "string" && !Number.isNaN(Date.parse(args.toIso))
+                  ? new Date(args.toIso)
+                  : new Date();
+              const res = await this.ops.batchEnqueue.execute({
+                actor,
+                from,
+                to,
+                departmentId: typeof args.departmentId === "string" ? args.departmentId : undefined,
+                agentId: typeof args.agentId === "string" ? args.agentId : undefined,
+                reanalyzeAll: true,
+                onlyFailed: true,
+              });
+              toolOutput = {
+                ok: true,
+                enqueued: res.enqueued,
+                pendingTotal: res.pendingTotal,
+              };
+            }
+          }
         } else {
           toolOutput = { error: `Herramienta desconocida: ${fnName}` };
         }

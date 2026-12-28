@@ -1536,7 +1536,15 @@ export function createContainer(): Container {
     }),
   );
   const qualityCopilotRepo = new QualityCopilotRepositoryPg(pgPool);
-  const queryQualityCopilot = new QueryQualityCopilotUseCase(qualityCopilotRepo, ollamaProvider, systemSettingsService);
+  const queryQualityCopilot = new QueryQualityCopilotUseCase(
+    qualityCopilotRepo,
+    ollamaProvider,
+    systemSettingsService,
+    {
+      batchEnqueue: batchEnqueueQualityReviews,
+      agentRepo,
+    },
+  );
 
   app.use(
     createQualityRouter({
