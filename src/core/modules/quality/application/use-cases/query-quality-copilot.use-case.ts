@@ -1,5 +1,6 @@
 import type { AIProviderPort } from "../../../ai/application/ports/ai-provider.port";
 import type { SystemSettingsService } from "../../../settings/application/services/system-settings.service";
+import { resolveAiProviderTarget } from "../../../ai/infrastructure/provider-registry";
 import type { QualityCopilotRepositoryPort } from "../ports/quality-copilot.repository.port";
 import type {
   QualityCopilotFinding,
@@ -128,9 +129,8 @@ export class QueryQualityCopilotUseCase {
     ];
 
     const aiSettings = this.settingsService ? await this.settingsService.getAiSettings() : null;
-    const provider = aiSettings?.provider ?? "ollama";
-    const ollamaUrl = (aiSettings?.ollamaBaseUrl || process.env.OLLAMA_BASE_URL || "http://localhost:11434").replace(/\/$/, "");
-    const ollamaModel = aiSettings?.ollamaModel || process.env.OLLAMA_MODEL || "qwen3.5:4b";
+    const target = aiSettings ? resolveAiProviderTarget(aiSettings) : null;
+    const provider = target?.provider ?? "ollama";
 
     let finalAnswer = "";
     const MAX_STEPS = 8;
@@ -141,14 +141,19 @@ export class QueryQualityCopilotUseCase {
         onProgress?.("Analizando tu pregunta y planificando consulta...");
       }
 
+      if (!target || !target.model.trim() || !target.chatEndpoint.trim()) {
+        finalAnswer = `No hay un modelo o endpoint configurado para ${provider}. Configúralo en Configuración → Inteligencia Artificial.`;
+        break;
+      }
+
       let assistantMsg: { role?: string; content?: string; tool_calls?: ToolCall[] } | undefined;
       try {
-        if (provider === "ollama") {
-          const resp = await fetch(`${ollamaUrl}/api/chat`, {
+        if (target.kind === "ollama") {
+          const resp = await fetch(target.chatEndpoint, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
-              model: ollamaModel,
+              model: target.model,
               stream: false,
               think: false,
               tools: COPILOT_TOOLS,
@@ -164,58 +169,16 @@ export class QueryQualityCopilotUseCase {
           };
           assistantMsg = data.message;
         } else {
-          const endpoint =
-            provider === "gemini"
-              ? "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
-              : provider === "openai"
-                ? "https://api.openai.com/v1/chat/completions"
-                : provider === "openrouter"
-                  ? "https://openrouter.ai/api/v1/chat/completions"
-                  : provider === "groq"
-                    ? "https://api.groq.com/openai/v1/chat/completions"
-                    : provider === "deepseek"
-                      ? "https://api.deepseek.com/v1/chat/completions"
-                      : `${(aiSettings?.localOpenaiBaseUrl || "http://localhost:1234/v1").replace(/\/+$/, "")}/chat/completions`;
-
-          const apiKey =
-            provider === "gemini"
-              ? aiSettings?.geminiApiKey
-              : provider === "openai"
-                ? aiSettings?.openaiApiKey
-                : provider === "openrouter"
-                  ? aiSettings?.openrouterApiKey
-                  : provider === "groq"
-                    ? aiSettings?.groqApiKey
-                    : provider === "deepseek"
-                      ? aiSettings?.deepseekApiKey
-                      : aiSettings?.localOpenaiApiKey;
-
-          const model =
-            provider === "gemini"
-              ? aiSettings?.geminiModel
-              : provider === "openai"
-                ? aiSettings?.openaiModel
-                : provider === "openrouter"
-                  ? aiSettings?.openrouterModel
-                  : provider === "groq"
-                    ? aiSettings?.groqModel
-                    : provider === "deepseek"
-                      ? aiSettings?.deepseekModel
-                      : aiSettings?.localOpenaiModel;
-
-          if (!model?.trim()) {
-            finalAnswer = `No hay un modelo configurado para ${provider}. Selecciona y guarda un modelo en Configuración → Inteligencia Artificial.`;
-            break;
+          const headers: Record<string, string> = { "Content-Type": "application/json" };
+          if (target.apiKey.trim()) {
+            headers["Authorization"] = `Bearer ${target.apiKey.trim()}`;
           }
 
-          const headers: Record<string, string> = { "Content-Type": "application/json" };
-          if (apiKey?.trim()) headers["Authorization"] = `Bearer ${apiKey.trim()}`;
-
-          const resp = await fetch(endpoint, {
+          const resp = await fetch(target.chatEndpoint, {
             method: "POST",
             headers,
             body: JSON.stringify({
-              model,
+              model: target.model,
               tools: COPILOT_TOOLS,
               messages,
             }),
