@@ -143,6 +143,7 @@ const batchBodySchema = z.object({
   departmentId: z.string().uuid().optional(),
   limit: z.number().int().min(1).max(50).optional(),
   reanalyzeAll: z.boolean().optional(),
+  onlyFailed: z.boolean().optional(),
 });
 
 /**
@@ -338,6 +339,7 @@ export function createQualityRouter(deps: QualityRouterDeps): Router {
         agentId: body.agentId,
         departmentId: body.departmentId,
         reanalyzeAll: true,
+        onlyFailed: body.onlyFailed,
       });
       res.status(200).json({
         data: {

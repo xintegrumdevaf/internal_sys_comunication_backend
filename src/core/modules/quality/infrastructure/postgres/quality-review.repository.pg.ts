@@ -525,8 +525,13 @@ export class QualityReviewRepositoryPg implements QualityReviewRepositoryPort {
     from?: Date;
     to?: Date;
     departmentIds?: string[] | null;
+    onlyFailed?: boolean;
   }): Promise<string[]> {
-    const conditions: string[] = ["status IN ('ready', 'reviewed', 'failed')"];
+    const conditions: string[] = [
+      filters.onlyFailed
+        ? "status = 'failed'"
+        : "status IN ('ready', 'reviewed', 'failed')",
+    ];
     const values: unknown[] = [];
 
     if (filters.agentId) {

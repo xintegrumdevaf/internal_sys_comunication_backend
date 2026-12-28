@@ -179,6 +179,7 @@ export interface QualityReviewRepositoryPort {
     from?: Date;
     to?: Date;
     departmentIds?: string[] | null;
+    onlyFailed?: boolean;
   }): Promise<string[]>;
   markReviewed(reviewId: string): Promise<QualityReview>;
   addCoachingNote(input: AddCoachingNoteInput): Promise<QualityCoachingNote>;

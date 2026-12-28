@@ -5,6 +5,8 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Fixed
+- **Reintento selectivo de análisis fallidos (`quality-review.repository.port.ts`, `quality-review.repository.pg.ts`, `batch-enqueue-quality-reviews.use-case.ts`, `quality.router.ts`)**:
+  - Agregado parámetro opcional `onlyFailed` en `POST /api/quality/reanalyze-all` y `resetReviewsForReanalysis` para reencolar exclusivamente los análisis en estado `failed` del período y filtros activos sin reiniciar los ya evaluados.
 - **Placeholders SQL en reanálisis de calidad por período (`quality-review.repository.pg.ts`)**:
   - Corregido `resetReviewsForReanalysis` agregando el prefijo `$` faltante en los parámetros SQL (`$${values.length}`), evitando el error `500 operator does not exist: timestamp with time zone >= integer` al ejecutar `POST /api/quality/reanalyze-all`.
 

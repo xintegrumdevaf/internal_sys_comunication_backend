@@ -36,6 +36,7 @@ export class BatchEnqueueQualityReviewsUseCase {
     departmentId?: string;
     limit?: number;
     reanalyzeAll?: boolean;
+    onlyFailed?: boolean;
   }): Promise<BatchEnqueueResult> {
     const departmentIds = await resolveQualityDepartmentScope(
       input.actor,
@@ -49,6 +50,7 @@ export class BatchEnqueueQualityReviewsUseCase {
         to: input.to,
         agentId: input.agentId,
         departmentIds,
+        onlyFailed: input.onlyFailed,
       });
 
       for (const id of resetIds) {
