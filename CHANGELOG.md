@@ -5,6 +5,9 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Added & Changed
+- **Filtro por rango de fechas en conversaciones e índices de rendimiento (`0060_conversation_activity_indexes.sql`, `conversation.repository.port.ts`, `conversation.repository.pg.ts`, `list-conversations.use-case.ts`, `conversations.router.ts`)**:
+  - Agregados índices `idx_conversation_status_last_activity (status, last_activity_at DESC)` e `idx_conversation_last_activity (last_activity_at DESC)` en PostgreSQL para acelerar consultas históricas mediante Index Range Scan.
+  - Agregados parámetros opcionales `from` y `to` (ISO) en `GET /api/conversations` y `GET /api/conversations/counts` filtrando por `c.last_activity_at`.
 - **AI Gateway Multi-Proveedor, Verificación Dinámica de Modelos y Copiloto IA Conectado (`system-settings.entity.ts`, `system-settings.service.ts`, `openai-compatible-adapter.ts`, `anthropic-adapter.ts`, `dynamic-ai-provider.ts`, `query-quality-copilot.use-case.ts`, `container.ts`)**:
   - *Multi-proveedor real*: ampliado `AiProviderTypeSchema` y `AiProviderSettingsSchema` para soportar `gemini`, `ollama`, `openai`, `anthropic`, `openrouter`, `groq`, `deepseek` y `local_openai` (LM Studio / vLLM / llama.cpp), con enmascaramiento (`maskSecret`) y merge seguro de API keys.
   - *Adaptadores reales*: implementados `OpenAiCompatibleAdapter` (`openai`, `openrouter`, `groq`, `deepseek`, `local_openai`) y `AnthropicAdapter` (`/v1/messages`), integrados en `DynamicAiProvider` desde `container.ts`.

@@ -184,6 +184,12 @@ export class ConversationRepositoryPg implements ConversationRepositoryPort {
     if (filter.status) {
       conditions.push(`c.status = $${params.push(filter.status)}`);
     }
+    if (filter.from instanceof Date && !Number.isNaN(filter.from.getTime())) {
+      conditions.push(`c.last_activity_at >= $${params.push(filter.from)}`);
+    }
+    if (filter.to instanceof Date && !Number.isNaN(filter.to.getTime())) {
+      conditions.push(`c.last_activity_at <= $${params.push(filter.to)}`);
+    }
     if (filter.departmentId) {
       if (!UUID_REGEX.test(filter.departmentId)) return [];
       const deptParam = params.push(filter.departmentId);
@@ -298,7 +304,7 @@ export class ConversationRepositoryPg implements ConversationRepositoryPort {
     }));
   }
 
-  async countByStatus(filter?: { departmentId?: string; userId?: string }): Promise<{
+  async countByStatus(filter?: { departmentId?: string; userId?: string; from?: Date; to?: Date }): Promise<{
     open: number;
     pending: number;
     resolved: number;
@@ -306,6 +312,15 @@ export class ConversationRepositoryPg implements ConversationRepositoryPort {
   }> {
     const conditions: string[] = [];
     const params: unknown[] = [];
+
+    if (filter?.from instanceof Date && !Number.isNaN(filter.from.getTime())) {
+      params.push(filter.from);
+      conditions.push(`c.last_activity_at >= $${params.length}`);
+    }
+    if (filter?.to instanceof Date && !Number.isNaN(filter.to.getTime())) {
+      params.push(filter.to);
+      conditions.push(`c.last_activity_at <= $${params.length}`);
+    }
 
     if (filter?.departmentId) {
       params.push(filter.departmentId);

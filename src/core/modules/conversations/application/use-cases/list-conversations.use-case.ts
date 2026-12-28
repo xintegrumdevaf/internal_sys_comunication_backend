@@ -104,6 +104,8 @@ export class ListConversationsUseCase {
       status: filter.status,
       departmentId: filter.departmentId,
       userId: filter.userId,
+      from: filter.from,
+      to: filter.to,
       limit: hasCaseLevelFilter ? undefined : filter.limit,
       offset: hasCaseLevelFilter ? undefined : filter.offset,
     });

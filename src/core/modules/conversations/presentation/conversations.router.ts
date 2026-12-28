@@ -79,10 +79,16 @@ export function createConversationsRouter(deps: ConversationsRouterDeps): Router
         rawOffset !== undefined && Number.isFinite(rawOffset) && rawOffset >= 0
           ? Math.floor(rawOffset)
           : undefined;
+      const rawFrom = typeof req.query.from === "string" ? new Date(req.query.from) : undefined;
+      const rawTo = typeof req.query.to === "string" ? new Date(req.query.to) : undefined;
+      const from = rawFrom && !Number.isNaN(rawFrom.getTime()) ? rawFrom : undefined;
+      const to = rawTo && !Number.isNaN(rawTo.getTime()) ? rawTo : undefined;
       const conversations = await listConversations.execute({
         status,
         departmentId,
         userId,
+        from,
+        to,
         limit,
         offset,
       });
@@ -98,8 +104,12 @@ export function createConversationsRouter(deps: ConversationsRouterDeps): Router
       const departmentId =
         typeof req.query.departmentId === "string" ? req.query.departmentId : undefined;
       const userId = typeof req.query.userId === "string" ? req.query.userId : undefined;
+      const rawFrom = typeof req.query.from === "string" ? new Date(req.query.from) : undefined;
+      const rawTo = typeof req.query.to === "string" ? new Date(req.query.to) : undefined;
+      const from = rawFrom && !Number.isNaN(rawFrom.getTime()) ? rawFrom : undefined;
+      const to = rawTo && !Number.isNaN(rawTo.getTime()) ? rawTo : undefined;
       const counts = deps.conversationRepo?.countByStatus
-        ? await deps.conversationRepo.countByStatus({ departmentId, userId })
+        ? await deps.conversationRepo.countByStatus({ departmentId, userId, from, to })
         : { open: 0, pending: 0, resolved: 0, closed: 0 };
       res.json({ data: counts });
     } catch (error) {

@@ -6,6 +6,8 @@ export type ListConversationsFilter = {
   /** Hints opcionales para pre-filtrar candidatos en SQL antes de aplicar resolveConversationCases. */
   departmentId?: string;
   userId?: string;
+  from?: Date;
+  to?: Date;
   limit?: number;
   offset?: number;
 };
@@ -30,7 +32,7 @@ export interface ConversationRepositoryPort {
   incrementUnreadCount(id: string): Promise<void>;
   resetUnreadCount(id: string): Promise<void>;
   list(filter: ListConversationsFilter): Promise<Conversation[]>;
-  countByStatus?(filter?: { departmentId?: string; userId?: string }): Promise<{
+  countByStatus?(filter?: { departmentId?: string; userId?: string; from?: Date; to?: Date }): Promise<{
     open: number;
     pending: number;
     resolved: number;
