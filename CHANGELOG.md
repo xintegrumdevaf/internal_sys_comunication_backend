@@ -11,10 +11,10 @@ All notable changes to this project will be documented in this file.
   - Corregido `resetReviewsForReanalysis` agregando el prefijo `$` faltante en los parámetros SQL (`$${values.length}`), evitando el error `500 operator does not exist: timestamp with time zone >= integer` al ejecutar `POST /api/quality/reanalyze-all`.
 
 ### Added & Changed
-- **Cobertura completa del Copiloto IA (`0061_copilot_ia_extended_views.sql`, `copilot-catalog.ts`, `query-quality-copilot.use-case.ts`, `container.ts`)**:
+- **Cobertura completa y respuesta garantizada del Copiloto IA (`0061_copilot_ia_extended_views.sql`, `copilot-catalog.ts`, `query-quality-copilot.use-case.ts`, `container.ts`)**:
   - Agregadas vistas `ia.quality_findings`, `ia.quality_coaching_notes`, `ia.tags`, `ia.customer_tags` y columnas de progreso/error (`messages_total`, `messages_analyzed`, `error_message`, `started_at`) en `ia.quality_reviews`.
-  - Agregada regla de contingencia para analizar directamente `ia.messages` / `leer_conversacion` cuando existan evaluaciones de calidad fallidas o incompletas, informando el estado al usuario.
-  - Agregada la herramienta `reintentar_analisis_fallidos` para que administradores y supervisores puedan reencolar análisis fallidos desde el asistente cuando lo soliciten.
+  - Agregada regla de contingencia para consultar fuentes alternativas (`ia.messages`, `ia.cases`, `ia.conversations`, `ia.escalations`, `ia.campaigns`, `ia.tags`) cuando existan evaluaciones de calidad fallidas o incompletas.
+  - Agregada la herramienta `reintentar_analisis_fallidos` (`soloFallidos` opcional) y paso final de síntesis sin herramientas (`callLlm(..., false)`) para garantizar que nunca quede sin respuesta al agotar `MAX_STEPS`.
 - **Filtro por rango de fechas en conversaciones e índices de rendimiento (`0060_conversation_activity_indexes.sql`, `conversation.repository.port.ts`, `conversation.repository.pg.ts`, `list-conversations.use-case.ts`, `conversations.router.ts`)**:
   - Agregados índices `idx_conversation_status_last_activity (status, last_activity_at DESC)` e `idx_conversation_last_activity (last_activity_at DESC)` en PostgreSQL para acelerar consultas históricas mediante Index Range Scan.
   - Agregados parámetros opcionales `from` y `to` (ISO) en `GET /api/conversations` y `GET /api/conversations/counts` filtrando por `c.last_activity_at`.
