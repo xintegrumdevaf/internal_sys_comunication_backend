@@ -531,19 +531,19 @@ export class QualityReviewRepositoryPg implements QualityReviewRepositoryPort {
 
     if (filters.agentId) {
       values.push(filters.agentId);
-      conditions.push(`agent_id = ${values.length}`);
+      conditions.push(`agent_id = $${values.length}`);
     }
     if (filters.from) {
       values.push(filters.from);
-      conditions.push(`created_at >= ${values.length}`);
+      conditions.push(`created_at >= $${values.length}`);
     }
     if (filters.to) {
       values.push(filters.to);
-      conditions.push(`created_at <= ${values.length}`);
+      conditions.push(`created_at <= $${values.length}`);
     }
     if (filters.departmentIds && filters.departmentIds.length > 0) {
       values.push(filters.departmentIds);
-      conditions.push(`department_id = ANY(${values.length})`);
+      conditions.push(`department_id = ANY($${values.length})`);
     }
 
     const whereClause = conditions.join(" AND ");

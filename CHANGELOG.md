@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- **Placeholders SQL en reanálisis de calidad por período (`quality-review.repository.pg.ts`)**:
+  - Corregido `resetReviewsForReanalysis` agregando el prefijo `$` faltante en los parámetros SQL (`$${values.length}`), evitando el error `500 operator does not exist: timestamp with time zone >= integer` al ejecutar `POST /api/quality/reanalyze-all`.
+
 ### Added & Changed
 - **Filtro por rango de fechas en conversaciones e índices de rendimiento (`0060_conversation_activity_indexes.sql`, `conversation.repository.port.ts`, `conversation.repository.pg.ts`, `list-conversations.use-case.ts`, `conversations.router.ts`)**:
   - Agregados índices `idx_conversation_status_last_activity (status, last_activity_at DESC)` e `idx_conversation_last_activity (last_activity_at DESC)` en PostgreSQL para acelerar consultas históricas mediante Index Range Scan.
