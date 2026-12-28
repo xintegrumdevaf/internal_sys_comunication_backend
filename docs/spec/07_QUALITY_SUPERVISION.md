@@ -207,15 +207,24 @@ Asistente conversacional para supervisores y administradores dentro del módulo 
 - `quality_copilot_message`:
   - `id` (UUID PK), `session_id` (UUID FK -> `quality_copilot_session.id` ON DELETE CASCADE), `role` (`'user' | 'assistant'`), `content` (TEXT), `findings_json` (JSONB nullable: `{ conversationId, customerName, waPhone, departmentName, evidence, reason }[]`), `created_at`.
 
-### 13.2 Contrato API (`/api/quality/copilot/*`)
+### 13.2 Contrato API (`/api/quality/copilot/*`) y esquema `ia.*`
 
 - `GET /api/quality/copilot/sessions`: lista las sesiones de investigación del usuario autenticado (`manager` / `admin`).
 - `GET /api/quality/copilot/sessions/:id`: devuelve los mensajes y hallazgos (`findings`) de la sesión.
-- `POST /api/quality/copilot/query`:
-  - Body: `{ sessionId?: string, question: string, from?: string, to?: string, departmentId?: string }`.
-  - Flujo:
-    1. La API extrae términos clave y filtros temporales/de área (el LLM nunca ejecuta SQL).
-    2. Consulta en PostgreSQL los top 20 candidatos (`conversation` + `message` + `customer` + `department`).
-    3. Envía los candidatos al LLM para verificar cuáles cumplen la consulta y extraer evidencia puntual.
-    4. Persiste la pregunta y la respuesta con `findings` en `quality_copilot_message` y retorna `{ sessionId, answer, findings }`.
+- `POST /api/quality/copilot/query` y `POST /api/quality/copilot/query/stream` (SSE):
+  - Body: `{ sessionId?: string, question: string }`.
+  - Flujo agéntico (`QueryQualityCopilotUseCase`, máx. `10` pasos + síntesis final garantizada):
+    1. Usa `consultar_sql` (rol `copiloto` de solo lectura, `statement_timeout = 10s`, máx. 50 filas) sobre las vistas `ia.departments`, `ia.agents`, `ia.customers`, `ia.conversations`, `ia.cases`, `ia.escalations`, `ia.messages`, `ia.campaigns`, `ia.quality_reviews` (con `messages_total`, `messages_analyzed`, `error_message`, `started_at`), `ia.quality_findings`, `ia.quality_coaching_notes`, `ia.tags` e `ia.customer_tags`.
+    2. Usa `leer_conversacion` para leer mensajes completos de una conversación y `buscar_manual` para consultar `GOTICKET_APP_MANUAL`.
+    3. Ante evaluaciones `failed` o incompletas en el período, analiza directamente `ia.messages` / `ia.cases` para no detener el informe y reporta el estado al usuario.
+    4. Si el administrador/supervisor solicita reanalizar fallidos o un período, ejecuta `reintentar_analisis_fallidos` (`onlyFailed` por defecto `true`) en segundo plano e informa los conteos encolados.
+    5. Si alcanza el límite de pasos tras ejecutar herramientas, realiza una llamada final de síntesis sin herramientas para garantizar una respuesta clara.
+    6. Persiste la pregunta y respuesta con `findings` en `quality_copilot_message` y retorna `{ sessionId, answer, findings }`.
   - Cada hallazgo incluye `conversationId` para abrir directamente `/bandeja?conversationId=<id>`.
+
+### 13.3 Reanálisis por período y reintento selectivo de fallidos
+
+- `POST /api/quality/reanalyze-all`:
+  - Body: `{ from?: string, to?: string, agentId?: string, departmentId?: string, onlyFailed?: boolean }`.
+  - Cuando `onlyFailed: true`, reinicia a `pending` únicamente las reviews en estado `failed` dentro del rango y filtros activos (sin afectar las ya evaluadas) y las encola en segundo plano.
+  - Cuando `onlyFailed` es `false` u omitido, reinicia las reviews en `('ready', 'reviewed', 'failed')` del período seleccionado.
